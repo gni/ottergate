@@ -343,12 +343,11 @@ func ValidateServerConfig(c *ServerConfig) error {
 			return ConfigValidationError{Msg: "invalid maxTcpConnections (1-10000)"}
 		}
 	}
-	if c.TcpIdleTimeoutMs < 1000 || c.TcpIdleTimeoutMs > 600000 {
-		if c.TcpIdleTimeoutMs == 0 {
-			c.TcpIdleTimeoutMs = 30000
-		} else {
-			return ConfigValidationError{Msg: "invalid tcpIdleTimeoutMs (1000-600000)"}
-		}
+	if c.TcpIdleTimeoutMs < -1 || (c.TcpIdleTimeoutMs > 0 && c.TcpIdleTimeoutMs < 1000) {
+		return ConfigValidationError{Msg: "invalid tcpIdleTimeoutMs value (must be >= -1, where 0 or -1 disables the timeout, or >= 1000ms)"}
+	}
+	if c.TcpIdleTimeoutMs == -1 {
+		c.TcpIdleTimeoutMs = 0
 	}
 	if c.RateLimitMaxRequests < 0 || c.RateLimitMaxRequests > 100000 {
 		return ConfigValidationError{Msg: "invalid rateLimitMaxRequests (0-100000)"}

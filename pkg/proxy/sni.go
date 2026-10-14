@@ -45,9 +45,8 @@ type SniProxyService struct {
 	stopChan          chan struct{}
 	httpHandler       *HttpHandler
 }
-
 func NewSniProxyService(cfg *config.ServerConfig, httpHandler *HttpHandler) *SniProxyService {
-	idle := 30 * time.Second
+	idle := time.Duration(0)
 	if cfg.TcpIdleTimeoutMs > 0 {
 		idle = time.Duration(cfg.TcpIdleTimeoutMs) * time.Millisecond
 	}
@@ -76,6 +75,8 @@ func (s *SniProxyService) UpdateConfig(newCfg *config.ServerConfig) {
 	}
 	if newCfg.TcpIdleTimeoutMs > 0 {
 		s.idleTimeout = time.Duration(newCfg.TcpIdleTimeoutMs) * time.Millisecond
+	} else {
+		s.idleTimeout = 0
 	}
 }
 
@@ -266,7 +267,11 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 	var upstreamSocket net.Conn
 	isHandled := false
 
-	_ = clientSocket.SetDeadline(time.Now().Add(s.idleTimeout))
+	if s.idleTimeout > 0 {
+		_ = clientSocket.SetDeadline(time.Now().Add(s.idleTimeout))
+	} else {
+		_ = clientSocket.SetDeadline(time.Now().Add(5 * time.Second))
+	}
 
 	absoluteHandshakeTimeout := time.AfterFunc(5*time.Second, func() {
 		s.mu.Lock()
@@ -289,6 +294,9 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 	s.mu.Lock()
 	isHandled = true
 	absoluteHandshakeTimeout.Stop()
+	if s.idleTimeout <= 0 {
+		_ = clientSocket.SetDeadline(time.Time{})
+	}
 	s.mu.Unlock()
 
 	if headerBuf[0] != 0x16 {
@@ -447,7 +455,12 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 			s.mu.Unlock()
 		}()
 
-		_ = upstreamSocket.SetDeadline(time.Now().Add(s.idleTimeout))
+		if s.idleTimeout > 0 {
+			_ = upstreamSocket.SetDeadline(time.Now().Add(s.idleTimeout))
+		} else {
+			_ = upstreamSocket.SetDeadline(time.Time{})
+			_ = clientSocket.SetDeadline(time.Time{})
+		}
 
 		if _, err := upstreamSocket.Write(clientHelloBytes); err != nil {
 			return err
@@ -455,12 +468,10 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 
 		errChan := make(chan error, 2)
 		go func() {
-			_, err := io.Copy(upstreamSocket, clientSocket)
-			errChan <- err
+			errChan <- copyWithIdleTimeout(upstreamSocket, clientSocket, s.idleTimeout)
 		}()
 		go func() {
-			_, err := io.Copy(clientSocket, upstreamSocket)
-			errChan <- err
+			errChan <- copyWithIdleTimeout(clientSocket, upstreamSocket, s.idleTimeout)
 		}()
 
 		<-errChan

@@ -17,7 +17,7 @@
   "dnsCacheMaxSize": 1024,
   "dnsCacheTtlMs": 300000,
   "maxTcpConnections": 1000,
-  "tcpIdleTimeoutMs": 30000,
+  "tcpIdleTimeoutMs": 0,
   "rateLimitMaxRequests": 200,
   "rateLimitWindowMs": 1000,
   "firewall": {

@@ -60,7 +60,7 @@ func NewDnsHandler(server *DevDnsServer, cfg *config.ServerConfig) *DnsHandler {
 		rl = NewRateLimiter(cfg.RateLimitMaxRequests, cfg.RateLimitWindowMs, 100000)
 	}
 
-	idle := 30 * time.Second
+	idle := time.Duration(0)
 	if cfg.TcpIdleTimeoutMs > 0 {
 		idle = time.Duration(cfg.TcpIdleTimeoutMs) * time.Millisecond
 	}
@@ -99,6 +99,8 @@ func (h *DnsHandler) UpdateConfig(newCfg *config.ServerConfig) {
 	}
 	if newCfg.TcpIdleTimeoutMs > 0 {
 		h.idleTimeout = time.Duration(newCfg.TcpIdleTimeoutMs) * time.Millisecond
+	} else {
+		h.idleTimeout = 0
 	}
 
 	if h.rateLimiter != nil {
@@ -882,7 +884,11 @@ func (h *DnsHandler) handleTcpConnection(conn net.Conn) {
 		return
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+	if h.idleTimeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+	} else {
+		_ = conn.SetDeadline(time.Time{})
+	}
 
 	lengthBuf := make([]byte, 2)
 	for {
@@ -931,7 +937,11 @@ func (h *DnsHandler) handleTcpConnection(conn net.Conn) {
 			}
 		}
 
-		_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+		if h.idleTimeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+		} else {
+			_ = conn.SetDeadline(time.Time{})
+		}
 	}
 }
 
@@ -960,7 +970,11 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 		h.mu.Unlock()
 	}()
 
-	_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+	if h.idleTimeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
+	} else {
+		_ = conn.SetDeadline(time.Time{})
+	}
 
 	prefixedQuery := make([]byte, 2+len(dnssecQuery))
 	binary.BigEndian.PutUint16(prefixedQuery[0:2], uint16(len(dnssecQuery)))

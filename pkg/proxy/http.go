@@ -99,7 +99,7 @@ func NewHttpHandler(cfg *config.ServerConfig) *HttpHandler {
 		port = *cfg.HttpPort
 	}
 
-	idle := 30 * time.Second
+	idle := time.Duration(0)
 	if cfg.TcpIdleTimeoutMs > 0 {
 		idle = time.Duration(cfg.TcpIdleTimeoutMs) * time.Millisecond
 	}
@@ -128,6 +128,8 @@ func (h *HttpHandler) UpdateConfig(newCfg *config.ServerConfig) {
 	}
 	if newCfg.TcpIdleTimeoutMs > 0 {
 		h.idleTimeout = time.Duration(newCfg.TcpIdleTimeoutMs) * time.Millisecond
+	} else {
+		h.idleTimeout = 0
 	}
 }
 
@@ -371,6 +373,35 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.handleRequest(w, r, currCfg)
 }
 
+func copyWithIdleTimeout(dst, src net.Conn, idleTimeout time.Duration) error {
+	buf := make([]byte, 32*1024)
+	for {
+		if idleTimeout > 0 {
+			_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
+		} else {
+			_ = src.SetReadDeadline(time.Time{})
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			if idleTimeout > 0 {
+				_ = dst.SetWriteDeadline(time.Now().Add(idleTimeout))
+			} else {
+				_ = dst.SetWriteDeadline(time.Time{})
+			}
+			_, werr := dst.Write(buf[:nr])
+			if werr != nil {
+				return werr
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
 func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg *config.ServerConfig) {
 	clientIp, _, _ := net.SplitHostPort(r.RemoteAddr)
 	targetUrl := r.RequestURI
@@ -404,7 +435,11 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 
 		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 200, "TCP Tunnel Established -> "+targetIp)
 
-		_ = clientSocket.SetDeadline(time.Now().Add(h.idleTimeout))
+		if h.idleTimeout > 0 {
+			_ = clientSocket.SetDeadline(time.Now().Add(h.idleTimeout))
+		} else {
+			_ = clientSocket.SetDeadline(time.Time{})
+		}
 
 		targetUrlForProxy := &url.URL{
 			Scheme: "https",
@@ -446,18 +481,20 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 		}
 		srvSocket = uSocket
 
-		_ = srvSocket.SetDeadline(time.Now().Add(h.idleTimeout))
+		if h.idleTimeout > 0 {
+			_ = srvSocket.SetDeadline(time.Now().Add(h.idleTimeout))
+		} else {
+			_ = srvSocket.SetDeadline(time.Time{})
+		}
 
 		_, _ = clientSocket.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 
 		errChan := make(chan error, 2)
 		go func() {
-			_, err := io.Copy(srvSocket, clientSocket)
-			errChan <- err
+			errChan <- copyWithIdleTimeout(srvSocket, clientSocket, h.idleTimeout)
 		}()
 		go func() {
-			_, err := io.Copy(clientSocket, srvSocket)
-			errChan <- err
+			errChan <- copyWithIdleTimeout(clientSocket, srvSocket, h.idleTimeout)
 		}()
 
 		<-errChan

@@ -43,6 +43,15 @@ func TestNewHttpHandlerAndUpdates(t *testing.T) {
 	if handler.idleTimeout != 30*time.Second {
 		t.Errorf("expected idleTimeout 30s, got %v", handler.idleTimeout)
 	}
+
+	// Update configuration with 0 for unlimited
+	cfgUnlimited := &config.ServerConfig{
+		TcpIdleTimeoutMs: 0,
+	}
+	handler.UpdateConfig(cfgUnlimited)
+	if handler.idleTimeout != 0 {
+		t.Errorf("expected idleTimeout 0 (unlimited), got %v", handler.idleTimeout)
+	}
 }
 
 func TestSanitizeHeader(t *testing.T) {

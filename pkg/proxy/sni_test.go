@@ -38,6 +38,15 @@ func TestNewSniProxyServiceAndUpdates(t *testing.T) {
 	if service.idleTimeout != 20*time.Second {
 		t.Errorf("expected idleTimeout 20s, got %v", service.idleTimeout)
 	}
+
+	// Update configuration with 0 for unlimited
+	cfgUnlimited := &config.ServerConfig{
+		TcpIdleTimeoutMs: 0,
+	}
+	service.UpdateConfig(cfgUnlimited)
+	if service.idleTimeout != 0 {
+		t.Errorf("expected idleTimeout 0 (unlimited), got %v", service.idleTimeout)
+	}
 }
 
 func TestExtractSNINotTLS(t *testing.T) {
