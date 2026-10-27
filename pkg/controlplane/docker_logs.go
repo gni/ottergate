@@ -3,6 +3,7 @@ package controlplane
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"ottergate/pkg/audit"
 )
 
@@ -280,6 +282,11 @@ func (s *DockerLogStreamer) discoverAndStream(parentCtx context.Context) {
 }
 
 func (s *DockerLogStreamer) streamGvisorLogs(ctx context.Context, id string, name string, ipAddress string) {
+	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("Docker streamGvisorLogs panic recovered: %v", r))
+		}
+	}()
 	dir := filepath.Join("/var/log/gvisor", id)
 	tailedFiles := make(map[string]bool)
 	ticker := time.NewTicker(5 * time.Second)
@@ -288,6 +295,11 @@ func (s *DockerLogStreamer) streamGvisorLogs(ctx context.Context, id string, nam
 	startTailing := func(filePath string) {
 		tailedFiles[filePath] = true
 		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					audit.Logger.Error(fmt.Sprintf("gVisor tailing panic recovered: %v", r))
+				}
+			}()
 			f, err := os.Open(filePath)
 			if err != nil {
 				return
@@ -306,9 +318,19 @@ func (s *DockerLogStreamer) streamGvisorLogs(ctx context.Context, id string, nam
 					if err != nil {
 						if err == io.EOF {
 							if len(line) > 0 {
-								partialLine.WriteString(line)
+								if partialLine.Len()+len(line) > 1048576 {
+									partialLine.Reset()
+								} else {
+									partialLine.WriteString(line)
+								}
 							}
-							time.Sleep(100 * time.Millisecond)
+							t := time.NewTimer(100 * time.Millisecond)
+							select {
+							case <-ctx.Done():
+								t.Stop()
+								return
+							case <-t.C:
+							}
 							continue
 						}
 						return
@@ -316,8 +338,12 @@ func (s *DockerLogStreamer) streamGvisorLogs(ctx context.Context, id string, nam
 
 					var fullLine string
 					if partialLine.Len() > 0 {
-						partialLine.WriteString(line)
-						fullLine = partialLine.String()
+						if partialLine.Len()+len(line) > 1048576 {
+							fullLine = line
+						} else {
+							partialLine.WriteString(line)
+							fullLine = partialLine.String()
+						}
 						partialLine.Reset()
 					} else {
 						fullLine = line
@@ -356,8 +382,14 @@ func (s *DockerLogStreamer) streamGvisorLogs(ctx context.Context, id string, nam
 
 func (s *DockerLogStreamer) streamContainerLogs(ctx context.Context, id string, name string, ipAddress string) {
 	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("Docker streamContainerLogs panic recovered: %v", r))
+		}
 		s.mu.Lock()
-		delete(s.activeStreams, id)
+		if cancel, ok := s.activeStreams[id]; ok {
+			cancel()
+			delete(s.activeStreams, id)
+		}
 		s.mu.Unlock()
 	}()
 
@@ -369,13 +401,14 @@ func (s *DockerLogStreamer) streamContainerLogs(ctx context.Context, id string, 
 	if err != nil {
 		return
 	}
+	defer respInspect.Body.Close()
+
 	var inspect struct {
 		Config struct {
 			Tty bool `json:"Tty"`
 		} `json:"Config"`
 	}
 	err = json.NewDecoder(respInspect.Body).Decode(&inspect)
-	respInspect.Body.Close()
 	if err != nil {
 		return
 	}
@@ -413,6 +446,7 @@ func (s *DockerLogStreamer) streamContainerLogs(ctx context.Context, id string, 
 
 	if isTty {
 		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 64*1024), 5*1024*1024)
 		for scanner.Scan() {
 			select {
 			case <-ctx.Done():
@@ -438,9 +472,10 @@ func (s *DockerLogStreamer) streamContainerLogs(ctx context.Context, id string, 
 				return
 			}
 
-			size := binaryBigEndianUint32(header[4:8])
+			size := binary.BigEndian.Uint32(header[4:8])
 			if size > MaxLogFrameSize {
-				return
+				_, _ = io.CopyN(io.Discard, reader, int64(size))
+				continue
 			}
 
 			payload := make([]byte, size)
@@ -467,10 +502,6 @@ func (s *DockerLogStreamer) streamContainerLogs(ctx context.Context, id string, 
 			}
 		}
 	}
-}
-
-func binaryBigEndianUint32(b []byte) uint32 {
-	return uint32(b[3]) | uint32(b[2])<<8 | uint32(b[1])<<16 | uint32(b[0])<<24
 }
 
 var (
@@ -530,7 +561,7 @@ func cleanLogLine(line string) string {
 
 	var sb strings.Builder
 	for _, r := range line {
-		if r >= 32 && r <= 126 {
+		if unicode.IsPrint(r) {
 			sb.WriteRune(r)
 		} else if r == '\t' || r == '\n' {
 			sb.WriteRune(' ')

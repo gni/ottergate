@@ -38,11 +38,13 @@ func NewProxyCircuitBreaker(targetHost string) *ProxyCircuitBreaker {
 func (cb *ProxyCircuitBreaker) Execute(action func() error) error {
 	cb.mu.Lock()
 	now := time.Now()
+	trialStarted := false
 
 	if cb.state == StateOpen {
 		if now.Sub(cb.lastFailureTime) > cb.resetTimeout {
 			cb.state = StateHalfOpen
 			cb.trialInFlight = true
+			trialStarted = true
 			audit.Logger.System(cb.targetHost + " Circuit Breaker transitioned to HALF_OPEN (Trial State Init)")
 		} else {
 			cb.mu.Unlock()
@@ -54,8 +56,23 @@ func (cb *ProxyCircuitBreaker) Execute(action func() error) error {
 			return errors.New("Target Offline (Circuit Breaker HALF_OPEN Trial In-Flight)")
 		}
 		cb.trialInFlight = true
+		trialStarted = true
 	}
 	cb.mu.Unlock()
+
+	defer func() {
+		if r := recover(); r != nil {
+			cb.mu.Lock()
+			cb.failures++
+			cb.lastFailureTime = time.Now()
+			if trialStarted {
+				cb.trialInFlight = false
+			}
+			cb.state = StateOpen
+			cb.mu.Unlock()
+			panic(r)
+		}
+	}()
 
 	err := action()
 
@@ -75,10 +92,10 @@ func (cb *ProxyCircuitBreaker) Execute(action func() error) error {
 
 	if cb.state == StateHalfOpen {
 		cb.state = StateClosed
-		cb.failures = 0
 		cb.trialInFlight = false
 		audit.Logger.System(cb.targetHost + " Circuit Breaker transitioned to CLOSED")
 	}
+	cb.failures = 0
 
 	return nil
 }

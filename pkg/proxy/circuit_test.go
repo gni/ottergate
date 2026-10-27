@@ -51,3 +51,29 @@ func TestProxyCircuitBreakerStates(t *testing.T) {
 		t.Errorf("expected state to transition back to Closed (0) after successful execution, got %d", cb.state)
 	}
 }
+
+func TestProxyCircuitBreakerSuccessResetsFailures(t *testing.T) {
+	cb := NewProxyCircuitBreaker("test.reset")
+	cb.threshold = 3
+
+	// Fail twice, succeed once, fail twice -> state must remain Closed because success reset failures
+	dummyFail := func() error { return errors.New("temporary error") }
+	dummySuccess := func() error { return nil }
+
+	_ = cb.Execute(dummyFail)
+	_ = cb.Execute(dummyFail)
+	if cb.failures != 2 {
+		t.Fatalf("expected 2 failures, got %d", cb.failures)
+	}
+
+	_ = cb.Execute(dummySuccess)
+	if cb.failures != 0 {
+		t.Fatalf("expected failures to be reset to 0 after success, got %d", cb.failures)
+	}
+
+	_ = cb.Execute(dummyFail)
+	_ = cb.Execute(dummyFail)
+	if cb.state != StateClosed {
+		t.Errorf("expected state to remain Closed, got %d", cb.state)
+	}
+}

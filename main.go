@@ -34,10 +34,14 @@ type OttergateDaemon struct {
 	sniProxy    *proxy.SniProxyService
 }
 
-func (zd *OttergateDaemon) Start(cfg *config.ServerConfig) error {
-	zd.mu.Lock()
-	defer zd.mu.Unlock()
+func portOrDefault(p *int, def int) int {
+	if p != nil {
+		return *p
+	}
+	return def
+}
 
+func (zd *OttergateDaemon) startLocked(cfg *config.ServerConfig) error {
 	zd.cfg = cfg
 
 	dnsServer := dns.NewDevDnsServer(cfg)
@@ -49,10 +53,7 @@ func (zd *OttergateDaemon) Start(cfg *config.ServerConfig) error {
 	zd.dnsHandler = dnsHandler
 	audit.Logger.System(fmt.Sprintf("DNS Listener actively enforcing Zero-Trust boundaries on port %d", cfg.Port))
 
-	httpPort := 80
-	if cfg.HttpPort != nil {
-		httpPort = *cfg.HttpPort
-	}
+	httpPort := portOrDefault(cfg.HttpPort, 80)
 	httpHandler := proxy.NewHttpHandler(cfg)
 	if err := httpHandler.Start(); err != nil {
 		_ = dnsHandler.Stop()
@@ -61,10 +62,7 @@ func (zd *OttergateDaemon) Start(cfg *config.ServerConfig) error {
 	zd.httpHandler = httpHandler
 	audit.Logger.System(fmt.Sprintf("HTTP L7 Sandbox Router active on port %d", httpPort))
 
-	httpsPort := 443
-	if cfg.HttpsPort != nil {
-		httpsPort = *cfg.HttpsPort
-	}
+	httpsPort := portOrDefault(cfg.HttpsPort, 443)
 	sniProxy := proxy.NewSniProxyService(cfg, httpHandler)
 	if err := sniProxy.Start(); err != nil {
 		_ = dnsHandler.Stop()
@@ -77,10 +75,7 @@ func (zd *OttergateDaemon) Start(cfg *config.ServerConfig) error {
 	return nil
 }
 
-func (zd *OttergateDaemon) Stop() {
-	zd.mu.Lock()
-	defer zd.mu.Unlock()
-
+func (zd *OttergateDaemon) stopLocked() {
 	if zd.dnsHandler != nil {
 		_ = zd.dnsHandler.Stop()
 		zd.dnsHandler = nil
@@ -98,6 +93,57 @@ func (zd *OttergateDaemon) Stop() {
 	audit.Logger.System("Subsystems halted. Sockets closed.")
 }
 
+func (zd *OttergateDaemon) Start(cfg *config.ServerConfig) error {
+	zd.mu.Lock()
+	defer zd.mu.Unlock()
+	return zd.startLocked(cfg)
+}
+
+func (zd *OttergateDaemon) Stop() {
+	zd.mu.Lock()
+	defer zd.mu.Unlock()
+	zd.stopLocked()
+}
+
+func (zd *OttergateDaemon) UpdateConfig(newCfg *config.ServerConfig) error {
+	zd.mu.Lock()
+	defer zd.mu.Unlock()
+
+	oldCfg := zd.cfg
+	portsChanged := false
+	if oldCfg != nil {
+		if oldCfg.Port != newCfg.Port ||
+			portOrDefault(oldCfg.HttpPort, 80) != portOrDefault(newCfg.HttpPort, 80) ||
+			portOrDefault(oldCfg.HttpsPort, 443) != portOrDefault(newCfg.HttpsPort, 443) ||
+			portOrDefault(oldCfg.DotPort, 853) != portOrDefault(newCfg.DotPort, 853) ||
+			portOrDefault(oldCfg.DohPort, 8443) != portOrDefault(newCfg.DohPort, 8443) {
+			portsChanged = true
+		}
+	}
+
+	if portsChanged || zd.dnsHandler == nil || zd.httpHandler == nil || zd.sniProxy == nil {
+		audit.Logger.System("Port mapping altered. Rebinding daemon listeners...")
+		zd.stopLocked()
+		return zd.startLocked(newCfg)
+	}
+
+	zd.cfg = newCfg
+	if zd.dnsServer != nil {
+		zd.dnsServer.UpdateConfig(newCfg)
+	}
+	if zd.dnsHandler != nil {
+		zd.dnsHandler.UpdateConfig(newCfg)
+	}
+	if zd.httpHandler != nil {
+		zd.httpHandler.UpdateConfig(newCfg)
+	}
+	if zd.sniProxy != nil {
+		zd.sniProxy.UpdateConfig(newCfg)
+	}
+	audit.Logger.System("Dynamic configuration reloaded in-memory with zero socket downtime.")
+	return nil
+}
+
 func getHomeConfigDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -110,10 +156,22 @@ func ensureConfigDir(dir string) {
 	_ = os.MkdirAll(dir, 0700)
 }
 
+func resolveConfigPath(configPath string) string {
+	defaultPath := filepath.Join(getHomeConfigDir(), "config.json")
+	if configPath == defaultPath {
+		if _, err := os.Stat(configPath); os.IsNotExist(err) {
+			if _, localErr := os.Stat("config/config.json"); localErr == nil {
+				return "config/config.json"
+			}
+		}
+	}
+	return configPath
+}
+
 func loadConfig(configPath string) (map[string]interface{}, error) {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
-		return make(map[string]interface{}), nil
+		return nil, err
 	}
 	var m map[string]interface{}
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -158,8 +216,17 @@ func setDeepValue(m map[string]interface{}, path string, value string) {
 		current[last] = true
 	} else if value == "false" {
 		current[last] = false
+	} else if value == "null" {
+		current[last] = nil
 	} else if num, err := strconv.Atoi(value); err == nil {
 		current[last] = num
+	} else if (strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]")) || (strings.HasPrefix(value, "{") && strings.HasSuffix(value, "}")) {
+		var jsonVal interface{}
+		if err := json.Unmarshal([]byte(value), &jsonVal); err == nil {
+			current[last] = jsonVal
+		} else {
+			current[last] = value
+		}
 	} else {
 		current[last] = value
 	}
@@ -182,7 +249,7 @@ Config Commands:
                                        Example: ottergate config set controlPlane.port 8081
 
 Global Options:
-  --config, -c  Override path to configuration file (default: 
+  --config, -c  Override path to configuration file (default: ~/.ottergate/config.json)
   --json        Output CLI command results in pure JSON format
 `, CLI_VERSION)
 	os.Exit(0)
@@ -214,14 +281,14 @@ func handleInit(configPath string, isJson bool) {
 		},
 		"firewall": map[string]interface{}{
 			"defaultPolicy": "deny",
-			"allowlist_ips": []string{"127.0.0.1"},
+			"allowlist_ips": []string{},
 		},
 		"hosts": map[string]interface{}{},
 	}
 
 	if err := saveConfig(configPath, defaultConf); err != nil {
 		if isJson {
-			fmt.Printf(`{"success":false,"error":%q}`, err.Error())
+			fmt.Printf("{\"success\":false,\"error\":%q}\n", err.Error())
 		} else {
 			audit.Logger.Error(fmt.Sprintf("Failed to write configuration file at %s: %s", configPath, err.Error()))
 		}
@@ -230,7 +297,7 @@ func handleInit(configPath string, isJson bool) {
 
 	if isJson {
 		data, _ := json.Marshal(defaultConf)
-		fmt.Printf(`{"success":true,"action":"init","path":%q,"config":%s}\n`, configPath, string(data))
+		fmt.Printf("{\"success\":true,\"action\":\"init\",\"path\":%q,\"config\":%s}\n", configPath, string(data))
 	} else {
 		audit.Logger.System(fmt.Sprintf("Initialized secure default configuration at %s", configPath))
 		audit.Logger.System("Security Notice: Default HTTP/HTTPS ports mapped to 80/443.")
@@ -243,6 +310,8 @@ func handleConfig(configPath string, args []string, isJson bool) {
 	if len(args) == 0 {
 		printUsage()
 	}
+
+	configPath = resolveConfigPath(configPath)
 
 	subCmd := args[0]
 	if subCmd == "view" {
@@ -286,13 +355,18 @@ func handleConfig(configPath string, args []string, isJson bool) {
 
 		currentConfig, err := loadConfig(configPath)
 		if err != nil {
+			if isJson {
+				fmt.Printf("{\"success\":false,\"error\":%q}\n", err.Error())
+			} else {
+				audit.Logger.Error(fmt.Sprintf("Failed to load config at %s: %s (run 'ottergate init' first)", configPath, err.Error()))
+			}
 			os.Exit(1)
 		}
 
 		setDeepValue(currentConfig, key, value)
 		if err := saveConfig(configPath, currentConfig); err != nil {
 			if isJson {
-				fmt.Printf(`{"success":false,"error":%q}\n`, err.Error())
+				fmt.Printf("{\"success\":false,\"error\":%q}\n", err.Error())
 			} else {
 				audit.Logger.Error(fmt.Sprintf("Failed to save config: %s", err.Error()))
 			}
@@ -300,7 +374,7 @@ func handleConfig(configPath string, args []string, isJson bool) {
 		}
 
 		if isJson {
-			fmt.Printf(`{"success":true,"action":"set","key":%q,"value":%q}\n`, key, value)
+			fmt.Printf("{\"success\":true,\"action\":\"set\",\"key\":%q,\"value\":%q}\n", key, value)
 		} else {
 			audit.Logger.System(fmt.Sprintf("Updated configuration: %s = %s", key, value))
 		}
@@ -311,14 +385,20 @@ func handleConfig(configPath string, args []string, isJson bool) {
 }
 
 func startEngine(configPath string, portOverride string, cpPortOverride string) {
+	configPath = resolveConfigPath(configPath)
+
 	currentConfig, err := loadConfig(configPath)
 	if err != nil {
-		audit.Logger.Error(fmt.Sprintf("Failed to load config: %s", err.Error()))
+		audit.Logger.Error(fmt.Sprintf("Failed to load config at %s: %s (run 'ottergate init' first or pass --config)", configPath, err.Error()))
 		os.Exit(1)
 	}
 
 	if portOverride != "" {
 		if port, err := strconv.Atoi(portOverride); err == nil {
+			currentConfig["port"] = port
+		}
+	} else if envPort := os.Getenv("OTTERGATE_PORT"); envPort != "" {
+		if port, err := strconv.Atoi(envPort); err == nil {
 			currentConfig["port"] = port
 		}
 	}
@@ -334,6 +414,10 @@ func startEngine(configPath string, portOverride string, cpPortOverride string) 
 		}
 	}
 
+	if envFallback := os.Getenv("OTTERGATE_FALLBACK_DNS"); envFallback != "" {
+		currentConfig["fallbackDns"] = envFallback
+	}
+
 	configBytes, err := json.Marshal(currentConfig)
 	if err != nil {
 		os.Exit(1)
@@ -343,6 +427,13 @@ func startEngine(configPath string, portOverride string, cpPortOverride string) 
 	if err != nil {
 		audit.Logger.Error(fmt.Sprintf("Configuration Schema Violation: %s", err.Error()))
 		os.Exit(1)
+	}
+
+	if err := config.LoadClientConfigFiles(configPath, serverConfig); err != nil {
+		audit.Logger.System(fmt.Sprintf("Client configuration directory scanner notice: %s", err.Error()))
+	}
+	if len(serverConfig.Clients) > 0 {
+		audit.Logger.System(fmt.Sprintf("Loaded %d client-specific configuration profiles", len(serverConfig.Clients)))
 	}
 
 	daemon := &OttergateDaemon{}
@@ -400,16 +491,8 @@ func startEngine(configPath string, portOverride string, cpPortOverride string) 
 
 		cp.Subscribe(func(newCfg *config.ServerConfig) {
 			audit.Logger.System("Applying dynamic configuration update from Control Plane...")
-			daemon.mu.Lock()
-			oldCfg := daemon.cfg
-			daemon.mu.Unlock()
-
-			daemon.Stop()
-			if err := daemon.Start(newCfg); err != nil {
-				audit.Logger.Error(fmt.Sprintf("Failed to reload daemon with new configuration: %s. Attempting fallback state rollback...", err.Error()))
-				if rollbackErr := daemon.Start(oldCfg); rollbackErr != nil {
-					audit.Logger.Error(fmt.Sprintf("CRITICAL FAILURE: Fallback rollback failed. System is offline: %s", rollbackErr.Error()))
-				}
+			if err := daemon.UpdateConfig(newCfg); err != nil {
+				audit.Logger.Error(fmt.Sprintf("Failed to update daemon with new configuration: %s", err.Error()))
 			}
 		})
 
@@ -430,10 +513,35 @@ func startEngine(configPath string, portOverride string, cpPortOverride string) 
 	audit.Logger.System("Initialization complete. Awaiting connections...")
 
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 
-	sig := <-sigChan
-	audit.Logger.System(fmt.Sprintf("Interrupt received (%s). Initiating graceful connection draining sequence (10s bounds)...", sig.String()))
+	for {
+		sig := <-sigChan
+		if sig == syscall.SIGHUP {
+			audit.Logger.System("SIGHUP received. Reloading configuration from disk...")
+			data, err := os.ReadFile(configPath)
+			if err != nil {
+				audit.Logger.Error(fmt.Sprintf("Failed to read config on SIGHUP: %s", err.Error()))
+				continue
+			}
+			newCfg, err := config.ParseServerConfig(data)
+			if err != nil {
+				audit.Logger.Error(fmt.Sprintf("Failed to validate config on SIGHUP: %s", err.Error()))
+				continue
+			}
+			_ = config.LoadClientConfigFiles(configPath, newCfg)
+			if err := daemon.UpdateConfig(newCfg); err != nil {
+				audit.Logger.Error(fmt.Sprintf("Failed to update daemon on SIGHUP: %s", err.Error()))
+			}
+			if cp != nil {
+				cp.UpdateConfig(newCfg)
+			}
+			continue
+		}
+
+		audit.Logger.System(fmt.Sprintf("Interrupt received (%s). Initiating graceful connection draining sequence (10s bounds)...", sig.String()))
+		break
+	}
 
 	forceExit := time.AfterFunc(10*time.Second, func() {
 		audit.Logger.Error("Graceful drain timeout exceeded. Forcing engine termination.")

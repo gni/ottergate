@@ -56,10 +56,14 @@ func (dw *DnsWireFormat) WriteUint32(val uint32) {
 }
 
 func (dw *DnsWireFormat) WriteDomainName(name string) {
+	name = strings.TrimSpace(name)
 	labels := strings.Split(name, ".")
 	for _, label := range labels {
 		if len(label) == 0 {
 			continue
+		}
+		if len(label) > 63 {
+			label = label[:63]
 		}
 		dw.WriteUint8(uint8(len(label)))
 		dw.WriteBytes([]byte(label))
@@ -188,11 +192,11 @@ func EncodeARecord(address string) []byte {
 
 func EncodeAAAARecord(address string) []byte {
 	ip := net.ParseIP(address)
-	if ip == nil {
+	if ip == nil || ip.To4() != nil {
 		return nil
 	}
 	ip16 := ip.To16()
-	if ip16 == nil {
+	if ip16 == nil || len(ip16) != 16 {
 		return nil
 	}
 	return []byte(ip16)
@@ -254,6 +258,10 @@ type ParsedQuestion struct {
 }
 
 func parseQuestion(query []byte, baseOffset int) (*ParsedQuestion, error) {
+	if baseOffset < 0 || baseOffset >= len(query) {
+		return nil, errors.New("baseOffset out of range")
+	}
+
 	decoder := NewDnsWireFormat(query)
 	decoder.Offset = baseOffset
 
@@ -286,7 +294,7 @@ func ExtractQuestions(query []byte) []ParsedQuestion {
 
 	for i := 0; i < int(qdcount); i++ {
 		q, err := parseQuestion(query, offset)
-		if err != nil {
+		if err != nil || q.NextOffset <= offset {
 			break
 		}
 		questions = append(questions, *q)

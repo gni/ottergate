@@ -46,6 +46,7 @@ services:
     volumes:
       - ../config/resolv.conf:/etc/resolv.conf:ro
       - ../config:/app/config:ro
+      - ../config/clients/sandbox-client-alpha-172200100.json:/app/client-config.json:ro
     networks:
       sandbox_net:
         ipv4_address: 172.20.0.100
@@ -54,14 +55,11 @@ services:
         condition: service_healthy
     command: >
       sh -c "
-        echo 'sys_enter_execve: [/sbin/init]'
+        echo 'sys_enter_execve: [/sbin/init client-alpha: 172.20.0.100]'
         while true; do
-          echo 'sys_enter_execve: [/usr/bin/curl https://registry.npmjs.org]'
-          curl -s -m 2 https://registry.npmjs.org > /dev/null || true
-          sleep 20
-          echo 'sys_enter_execve: [/usr/bin/wget http://malicious-domain.example]'
-          wget -q -T 2 http://malicious-domain.example || true
-          sleep 20
+          echo 'sys_enter_execve: [/usr/bin/curl http://secure-api.loop/test-headers]'
+          curl -s -m 2 http://secure-api.loop/test-headers > /dev/null || true
+          sleep 60
         done
       "
 
@@ -74,6 +72,7 @@ services:
     volumes:
       - ../config/resolv.conf:/etc/resolv.conf:ro
       - ../config:/app/config:ro
+      - ../config/clients/sandbox-client-beta-172200101.json:/app/client-config.json:ro
     networks:
       sandbox_net:
         ipv4_address: 172.20.0.101
@@ -82,14 +81,11 @@ services:
         condition: service_healthy
     command: >
       sh -c "
-        echo 'sys_enter_execve: [/sbin/init]'
+        echo 'sys_enter_execve: [/sbin/init client-beta: 172.20.0.101]'
         while true; do
-          echo 'sys_enter_execve: [/usr/bin/wget http://github.com]'
-          wget -q -O- http://github.com > /dev/null || true
-          sleep 25
-          echo 'sys_enter_execve: [/usr/bin/curl http://100.100.100.200]'
-          curl -s -m 2 http://100.100.100.200 > /dev/null || true
-          sleep 26
+          echo 'sys_enter_execve: [/usr/bin/curl http://secure-api.loop/test-headers]'
+          curl -s -m 2 http://secure-api.loop/test-headers > /dev/null || true
+          sleep 60
         done
       "
 

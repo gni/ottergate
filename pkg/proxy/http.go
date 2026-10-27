@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,8 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,26 +25,25 @@ import (
 )
 
 var (
-	headerNameRegex = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+\\-.^_`|~]+$")
-	hopByHopHeaders = []string{
-		"connection",
-		"keep-alive",
-		"proxy-authenticate",
-		"proxy-authorization",
-		"te",
-		"trailer",
-		"transfer-encoding",
-		"upgrade",
-	}
-	fingerprintHeadersToScrub = []string{
-		"server", "via", "x-source", "x-powered-by", "x-generator",
-		"cf-ray", "cf-cache-status", "x-cache", "x-cache-lookup",
-		"x-drupal-cache", "x-varnish", "x-nextjs-cache", "x-fastly-request-id",
-		"x-runtime", "x-version", "x-impl", "x-aspnet-version",
-		"x-aspnetmvc-version", "microsoftofficewebserver", "x-powered-by-plesk",
-		"x-pingback", "wp-super-cache", "x-ghost-version",
+	fingerprintHeadersMap = map[string]bool{
+		"server": true, "via": true, "x-source": true, "x-powered-by": true, "x-generator": true,
+		"cf-ray": true, "cf-cache-status": true, "x-cache": true, "x-cache-lookup": true,
+		"x-drupal-cache": true, "x-varnish": true, "x-nextjs-cache": true, "x-fastly-request-id": true,
+		"x-runtime": true, "x-version": true, "x-impl": true, "x-aspnet-version": true,
+		"x-aspnetmvc-version": true, "microsoftofficewebserver": true, "x-powered-by-plesk": true,
+		"x-pingback": true, "wp-super-cache": true, "x-ghost-version": true,
 	}
 )
+
+func isHopByHop(h string) bool {
+	switch h {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+		"proxy-connection", "te", "trailer", "transfer-encoding":
+		return true
+	default:
+		return false
+	}
+}
 
 type VirtualListener struct {
 	mu     sync.Mutex
@@ -76,6 +73,33 @@ func (v *VirtualListener) Close() error {
 	return nil
 }
 
+// Enqueue safely delivers an accepted connection to the virtual listener.
+// It handles timeouts and recovers from closed-channel panics during shutdown.
+func (v *VirtualListener) Enqueue(c net.Conn, timeout time.Duration) (err error) {
+	v.mu.Lock()
+	if v.closed {
+		v.mu.Unlock()
+		return net.ErrClosed
+	}
+	v.mu.Unlock()
+
+	defer func() {
+		if r := recover(); r != nil {
+			err = net.ErrClosed
+		}
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case v.conns <- c:
+		return nil
+	case <-timer.C:
+		return errors.New("virtual listener capacity saturated")
+	}
+}
+
 func (v *VirtualListener) Addr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
 }
@@ -86,11 +110,13 @@ type HttpHandler struct {
 	port            int
 	idleTimeout     time.Duration
 	server          *http.Server
+	virtServer      *http.Server
 	VirtualListener *VirtualListener
 	circuitBreakers map[string]*ProxyCircuitBreaker
 	activeConns     map[net.Conn]bool
 	loopSecret      string
 	stopChan        chan struct{}
+	stopOnce        sync.Once
 }
 
 func NewHttpHandler(cfg *config.ServerConfig) *HttpHandler {
@@ -164,6 +190,7 @@ func (h *HttpHandler) Start() error {
 		IdleTimeout:       h.idleTimeout,
 		ConnState:         h.server.ConnState,
 	}
+	h.virtServer = virtServer
 
 	go func() {
 		if err := virtServer.Serve(h.VirtualListener); err != nil && err != http.ErrServerClosed {
@@ -175,12 +202,17 @@ func (h *HttpHandler) Start() error {
 }
 
 func (h *HttpHandler) Stop() error {
-	close(h.stopChan)
+	h.stopOnce.Do(func() {
+		close(h.stopChan)
+	})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if h.server != nil {
 		_ = h.server.Close()
+	}
+	if h.virtServer != nil {
+		_ = h.virtServer.Close()
 	}
 	_ = h.VirtualListener.Close()
 
@@ -195,15 +227,14 @@ func (h *HttpHandler) getCircuitBreaker(upstreamHost string) *ProxyCircuitBreake
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if len(h.circuitBreakers) >= 10000 {
-		for k := range h.circuitBreakers {
-			delete(h.circuitBreakers, k)
-			break
-		}
-	}
-
 	cb, ok := h.circuitBreakers[upstreamHost]
 	if !ok {
+		if len(h.circuitBreakers) >= 10000 {
+			for k := range h.circuitBreakers {
+				delete(h.circuitBreakers, k)
+				break
+			}
+		}
 		cb = NewProxyCircuitBreaker(upstreamHost)
 		h.circuitBreakers[upstreamHost] = cb
 	}
@@ -214,72 +245,27 @@ func (h *HttpHandler) normalizeUrlPath(urlStr string) string {
 	return strings.TrimSuffix(urlStr, "?")
 }
 
-func (h *HttpHandler) generateLoopToken(urlStr string, clientIp string) string {
+func (h *HttpHandler) generateLoopToken(urlStr string) string {
 	target := h.normalizeUrlPath(urlStr)
 	window := time.Now().Unix() / 60
 	mac := hmac.New(sha256.New, []byte(h.loopSecret))
-	mac.Write([]byte(fmt.Sprintf("%s:%s:%d", target, clientIp, window)))
+	mac.Write([]byte(fmt.Sprintf("%s:%d", target, window)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (h *HttpHandler) verifyLoopToken(token string, urlStr string, clientIp string) bool {
+func (h *HttpHandler) verifyLoopToken(token string, urlStr string) bool {
 	target := h.normalizeUrlPath(urlStr)
 	window := time.Now().Unix() / 60
 
 	mac0 := hmac.New(sha256.New, []byte(h.loopSecret))
-	mac0.Write([]byte(fmt.Sprintf("%s:%s:%d", target, clientIp, window)))
+	mac0.Write([]byte(fmt.Sprintf("%s:%d", target, window)))
 	token0 := hex.EncodeToString(mac0.Sum(nil))
 
 	mac1 := hmac.New(sha256.New, []byte(h.loopSecret))
-	mac1.Write([]byte(fmt.Sprintf("%s:%s:%d", target, clientIp, window-1)))
+	mac1.Write([]byte(fmt.Sprintf("%s:%d", target, window-1)))
 	token1 := hex.EncodeToString(mac1.Sum(nil))
 
 	return hmac.Equal([]byte(token), []byte(token0)) || hmac.Equal([]byte(token), []byte(token1))
-}
-
-func (h *HttpHandler) findWildcardHost(cfg *config.ServerConfig, hostname string) (config.HostConfig, bool) {
-	normalizedName := strings.ToLower(strings.TrimSuffix(hostname, "."))
-	labels := strings.Split(normalizedName, ".")
-
-	for i := 0; i < len(labels)-1; i++ {
-		suffix := strings.Join(labels[i:], ".")
-		wildcardKey := "*." + suffix
-		if val, ok := cfg.Hosts[wildcardKey]; ok {
-			return val, true
-		}
-	}
-
-	return config.HostConfig{}, false
-}
-
-func (h *HttpHandler) resolveHost(hostname string, cfg *config.ServerConfig) ([]string, error) {
-	normalizedName := strings.ToLower(strings.TrimSuffix(hostname, "."))
-	hostConfig, ok := cfg.Hosts[normalizedName]
-	if !ok {
-		wildConfig, ok2 := h.findWildcardHost(cfg, hostname)
-		if ok2 {
-			hostConfig = wildConfig
-			ok = true
-		}
-	}
-
-	if ok {
-		var ips []string
-		for _, r := range hostConfig.Records {
-			if r.Type == "A" || r.Type == "AAAA" {
-				ips = append(ips, r.Address)
-			}
-		}
-		if len(ips) > 0 {
-			return ips, nil
-		}
-	}
-
-	ips, err := net.LookupHost(hostname)
-	if err != nil {
-		return nil, err
-	}
-	return ips, nil
 }
 
 func (h *HttpHandler) validateTargetFirewall(targetUrl string, cfg *config.ServerConfig) ([]string, error) {
@@ -303,7 +289,7 @@ func (h *HttpHandler) validateTargetFirewall(targetUrl string, cfg *config.Serve
 	if isLiteralIp {
 		targetIps = []string{host}
 	} else {
-		ips, err := h.resolveHost(host, cfg)
+		ips, err := resolveHost(host, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("Resolution Fault: '%s'", host)
 		}
@@ -314,16 +300,31 @@ func (h *HttpHandler) validateTargetFirewall(targetUrl string, cfg *config.Serve
 		return nil, fmt.Errorf("NXDOMAIN: '%s'", host)
 	}
 
-	for _, ip := range targetIps {
-		if firewall.Engine.EvaluateOutbound(ip, fw) == "DENY" {
-			return nil, fmt.Errorf("Restricted IP: (%s)", ip)
-		}
-		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" {
-			return nil, fmt.Errorf("IP Blocked: %s", ip)
-		}
+	if err := validateTargetIps(targetIps, cfg); err != nil {
+		return nil, err
 	}
 
 	return targetIps, nil
+}
+
+func injectDecryptedHeaders(dst map[string]string, headers map[string]string) {
+	for k, v := range headers {
+		decrypted, err := crypto.DecryptSecret(v)
+		if err == nil {
+			sanitized, err2 := sanitizeHeader(decrypted)
+			if err2 == nil {
+				dst[k] = sanitized
+			}
+		}
+	}
+}
+
+func matchAndInjectUrlRules(dst map[string]string, rules []config.UrlRule, targetPath, reqUrl string) {
+	for _, rule := range rules {
+		if rule.Path != "" && (rule.Path == "*" || strings.HasPrefix(targetPath, rule.Path) || strings.HasPrefix(reqUrl, rule.Path)) {
+			injectDecryptedHeaders(dst, rule.Headers)
+		}
+	}
 }
 
 func sanitizeHeader(value string) (string, error) {
@@ -348,14 +349,21 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	currCfg := h.cfg
 	h.mu.RUnlock()
 
+	effCfg := config.GetEffectiveConfig(currCfg, clientIp)
+
 	providedLoopToken := r.Header.Get("X-Ottergate-Loop")
-	reqUrl := r.URL.Path
-	if r.URL.RawQuery != "" {
-		reqUrl += "?" + r.URL.RawQuery
+	reqUrl := ""
+	if r.URL != nil {
+		reqUrl = r.URL.Path
+		if r.URL.RawQuery != "" {
+			reqUrl += "?" + r.URL.RawQuery
+		}
+	} else {
+		reqUrl = r.RequestURI
 	}
 
 	if providedLoopToken != "" {
-		if h.verifyLoopToken(providedLoopToken, reqUrl, clientIp) {
+		if h.verifyLoopToken(providedLoopToken, reqUrl) {
 			audit.Logger.HTTP(clientIp, r.Method, r.Host, reqUrl, 508, "Routing Loop Detected")
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Connection", "close")
@@ -366,51 +374,72 @@ func (h *HttpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == "CONNECT" {
-		h.handleConnect(w, r, currCfg)
+		h.handleConnect(w, r, effCfg)
 		return
 	}
 
-	h.handleRequest(w, r, currCfg)
-}
-
-func copyWithIdleTimeout(dst, src net.Conn, idleTimeout time.Duration) error {
-	buf := make([]byte, 32*1024)
-	for {
-		if idleTimeout > 0 {
-			_ = src.SetReadDeadline(time.Now().Add(idleTimeout))
-		} else {
-			_ = src.SetReadDeadline(time.Time{})
-		}
-		nr, rerr := src.Read(buf)
-		if nr > 0 {
-			if idleTimeout > 0 {
-				_ = dst.SetWriteDeadline(time.Now().Add(idleTimeout))
-			} else {
-				_ = dst.SetWriteDeadline(time.Time{})
-			}
-			_, werr := dst.Write(buf[:nr])
-			if werr != nil {
-				return werr
-			}
-		}
-		if rerr != nil {
-			if rerr == io.EOF {
-				return nil
-			}
-			return rerr
-		}
-	}
+	h.handleRequest(w, r, effCfg)
 }
 
 func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg *config.ServerConfig) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			audit.Logger.Error(fmt.Sprintf("HTTP handleConnect panic recovered: %v", rec))
+		}
+	}()
 	clientIp, _, _ := net.SplitHostPort(r.RemoteAddr)
 	targetUrl := r.RequestURI
+	if targetUrl == "" && r.URL != nil {
+		targetUrl = r.URL.Host
+		if targetUrl == "" {
+			targetUrl = r.Host
+		}
+	}
 
 	host, portStr, err := net.SplitHostPort(targetUrl)
 	if err != nil {
 		host = targetUrl
 		portStr = "443"
 	}
+
+	pNum, pErr := strconv.Atoi(portStr)
+	if pErr != nil || pNum < 1 || pNum > 65535 {
+		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 400, "Invalid Target Port")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	targetHostPort := net.JoinHostPort(host, portStr)
+	targetIpCandidate := host
+	if ips, rerr := resolveHost(host, cfg); rerr == nil && len(ips) > 0 {
+		targetIpCandidate = ips[0]
+	}
+	if isCrossClientBlocked(clientIp, targetIpCandidate, cfg) {
+		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 403, "Blocked: Client Isolation Policy Violation")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("403 Forbidden: Client Isolation Policy Violation\n"))
+		return
+	}
+
+	validatedIps, err := h.validateTargetFirewall(fmt.Sprintf("https://%s", targetHostPort), cfg)
+	if err != nil {
+		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 403, "Blocked by Firewall: "+err.Error())
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	if isControlPlaneTarget(pNum, validatedIps, clientIp, cfg) {
+		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 403, "Blocked: Prohibited access to Control Plane port")
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	if len(validatedIps) == 0 {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	targetIp := validatedIps[0]
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
@@ -425,14 +454,9 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 	defer clientSocket.Close()
 
 	var srvSocket net.Conn
+	tunnelEstablished := false
 
 	tryTunnel := func() error {
-		validatedIps, err := h.validateTargetFirewall(fmt.Sprintf("https://%s:%s", host, portStr), cfg)
-		if err != nil {
-			return err
-		}
-		targetIp := validatedIps[0]
-
 		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 200, "TCP Tunnel Established -> "+targetIp)
 
 		if h.idleTimeout > 0 {
@@ -443,38 +467,20 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 
 		targetUrlForProxy := &url.URL{
 			Scheme: "https",
-			Host:   net.JoinHostPort(host, portStr),
+			Host:   targetHostPort,
 		}
-		proxyURL, err := h.getUpstreamProxy(targetUrlForProxy)
+		proxyURL, err := getUpstreamProxy(cfg, targetUrlForProxy)
 
 		var uSocket net.Conn
 		if err == nil && proxyURL != nil {
-			dialer := net.Dialer{Timeout: 5 * time.Second}
-			uSocket, err = dialer.Dial("tcp", proxyURL.Host)
+			uSocket, err = dialUpstreamViaProxy(r.Context(), proxyURL, targetHostPort)
 			if err != nil {
 				return err
-			}
-			connectReq := fmt.Sprintf("CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n", host, portStr, host, portStr)
-			_, err = uSocket.Write([]byte(connectReq))
-			if err != nil {
-				uSocket.Close()
-				return err
-			}
-			respBuf := make([]byte, 4096)
-			n, err := uSocket.Read(respBuf)
-			if err != nil {
-				uSocket.Close()
-				return err
-			}
-			respStr := string(respBuf[:n])
-			if !strings.Contains(respStr, "200") {
-				uSocket.Close()
-				return fmt.Errorf("upstream proxy returned: %s", strings.Split(respStr, "\r\n")[0])
 			}
 		} else {
-			dialAddr := fmt.Sprintf("%s:%s", targetIp, portStr)
+			dialAddr := net.JoinHostPort(targetIp, portStr)
 			dialer := net.Dialer{Timeout: 5 * time.Second}
-			uSocket, err = dialer.Dial("tcp", dialAddr)
+			uSocket, err = dialer.DialContext(r.Context(), "tcp", dialAddr)
 			if err != nil {
 				return err
 			}
@@ -487,23 +493,19 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 			_ = srvSocket.SetDeadline(time.Time{})
 		}
 
-		_, _ = clientSocket.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		if _, err := clientSocket.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+			return err
+		}
+		tunnelEstablished = true
 
-		errChan := make(chan error, 2)
-		go func() {
-			errChan <- copyWithIdleTimeout(srvSocket, clientSocket, h.idleTimeout)
-		}()
-		go func() {
-			errChan <- copyWithIdleTimeout(clientSocket, srvSocket, h.idleTimeout)
-		}()
-
-		<-errChan
-		return nil
+		return duplexCopy(srvSocket, clientSocket, h.idleTimeout)
 	}
 
 	if err := tryTunnel(); err != nil {
-		audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 403, "Blocked by Firewall")
-		_, _ = clientSocket.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+		if !tunnelEstablished {
+			audit.Logger.HTTP(clientIp, "CONNECT", host, ":"+portStr, 502, "Upstream Connection Failed: "+err.Error())
+			_, _ = clientSocket.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		}
 	}
 	if srvSocket != nil {
 		srvSocket.Close()
@@ -511,20 +513,31 @@ func (h *HttpHandler) handleConnect(w http.ResponseWriter, r *http.Request, cfg 
 }
 
 func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg *config.ServerConfig) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			audit.Logger.Error(fmt.Sprintf("HTTP handleRequest panic recovered: %v", rec))
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("500 Internal Server Error\n"))
+		}
+	}()
 	clientIp, _, _ := net.SplitHostPort(r.RemoteAddr)
 	reqMethod := r.Method
 	reqUrl := r.RequestURI
+	if reqUrl == "" && r.URL != nil {
+		reqUrl = r.URL.RequestURI()
+		if reqUrl == "" {
+			reqUrl = r.URL.Path
+		}
+	}
+	reqPath := reqUrl
+	if r.URL != nil && r.URL.Path != "" {
+		reqPath = r.URL.Path
+	} else if u, err := url.Parse(reqUrl); err == nil && u.Path != "" {
+		reqPath = u.Path
+	}
 
 	rawHost := r.Host
-	hostname := rawHost
-	if strings.Contains(rawHost, "[") {
-		closingIdx := strings.Index(rawHost, "]")
-		if closingIdx != -1 {
-			hostname = rawHost[1:closingIdx]
-		}
-	} else {
-		hostname = strings.Split(rawHost, ":")[0]
-	}
+	hostname := cleanHostname(rawHost)
 
 	if hostname == "" {
 		audit.Logger.HTTP(clientIp, reqMethod, "UNKNOWN", reqUrl, 400, "Missing Host Header")
@@ -533,15 +546,7 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 		return
 	}
 
-	normalizedHost := strings.ToLower(strings.TrimSuffix(hostname, "."))
-	hostConfig, ok := cfg.Hosts[normalizedHost]
-	if !ok {
-		wildConfig, ok2 := h.findWildcardHost(cfg, hostname)
-		if ok2 {
-			hostConfig = wildConfig
-			ok = true
-		}
-	}
+	hostConfig, ok := findHostConfig(cfg, hostname)
 
 	if ok {
 		if hostConfig.Redirect != nil && hostConfig.Redirect.Enabled {
@@ -558,45 +563,66 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 			return
 		}
 
-		if hostConfig.HttpProxy != nil && hostConfig.HttpProxy.Enabled && hostConfig.HttpProxy.Upstream != "" {
-			upstreamBase, err := url.Parse(hostConfig.HttpProxy.Upstream)
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			validatedIps, err := h.validateTargetFirewall(upstreamBase.String(), cfg)
-			if err != nil {
-				audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by L3 Firewall")
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-
-			targetIp := validatedIps[0]
-
-			targetUrl, _ := url.Parse(upstreamBase.String())
-			parsedPath, err := url.Parse(reqUrl)
-			if err == nil {
-				if upstreamBase.Path != "" && upstreamBase.Path != "/" {
-					targetUrl.Path = strings.TrimSuffix(upstreamBase.Path, "/") + parsedPath.Path
-				} else {
-					targetUrl.Path = parsedPath.Path
+		if hostConfig.HttpProxy != nil && hostConfig.HttpProxy.Enabled {
+			effectiveUpstream := hostConfig.HttpProxy.Upstream
+			for _, rule := range hostConfig.HttpProxy.UrlRules {
+				if rule.Path != "" && (rule.Path == "*" || strings.HasPrefix(reqPath, rule.Path) || strings.HasPrefix(reqUrl, rule.Path)) {
+					if rule.Upstream != "" {
+						effectiveUpstream = rule.Upstream
+						break
+					}
 				}
-				targetUrl.RawQuery = parsedPath.RawQuery
 			}
+
+			if effectiveUpstream != "" {
+				upstreamBase, err := url.Parse(effectiveUpstream)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+
+				validatedIps, err := h.validateTargetFirewall(upstreamBase.String(), cfg)
+				if err != nil {
+					audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by L3 Firewall")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+
+				if len(validatedIps) == 0 {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				targetIp := validatedIps[0]
+				if isCrossClientBlocked(clientIp, targetIp, cfg) {
+					audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked: Client Isolation Policy Violation")
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte("403 Forbidden: Client Isolation Policy Violation\n"))
+					return
+				}
+
+				targetUrl, _ := url.Parse(upstreamBase.String())
+				parsedPath, err := url.Parse(reqUrl)
+				if err == nil {
+					if upstreamBase.Path != "" && upstreamBase.Path != "/" {
+						targetUrl.Path = strings.TrimSuffix(upstreamBase.Path, "/") + parsedPath.Path
+					} else {
+						targetUrl.Path = parsedPath.Path
+					}
+					targetUrl.RawQuery = parsedPath.RawQuery
+				}
+				if targetUrl.Path == "" {
+					targetUrl.Path = "/"
+				}
 
 			customReqHeaders := make(map[string]string)
 			customResHeaders := make(map[string]string)
 
-			for k, v := range hostConfig.HttpProxy.Headers {
-				decrypted, err := crypto.DecryptSecret(v)
-				if err == nil {
-					sanitized, err2 := sanitizeHeader(decrypted)
-					if err2 == nil {
-						customReqHeaders[k] = sanitized
-					}
-				}
+			if len(cfg.ClientHeaders) > 0 {
+				injectDecryptedHeaders(customReqHeaders, cfg.ClientHeaders)
 			}
+			injectDecryptedHeaders(customReqHeaders, hostConfig.HttpProxy.Headers)
+			matchAndInjectUrlRules(customReqHeaders, hostConfig.HttpProxy.UrlRules, targetUrl.Path, reqUrl)
 
 			customResHeaders["X-Proxy"] = "ottergate"
 			customResHeaders["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
@@ -608,7 +634,7 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 
 			var clientTlsConfig *tls.Config
 			if hostConfig.HttpProxy.ClientTls != nil {
-				tlsCfg, err := loadTlsConfig(hostConfig.HttpProxy.ClientTls)
+				tlsCfg, err := crypto.LoadClientTlsConfig(hostConfig.HttpProxy.ClientTls)
 				if err != nil {
 					audit.Logger.Error(fmt.Sprintf("Client TLS initialization for host proxy %s bypassed: %s", r.Host, err.Error()))
 				} else {
@@ -632,53 +658,91 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 			return
 		}
 	}
+}
 
-	isLiteralIp := net.ParseIP(hostname) != nil
-	fw := cfg.Firewall
-
-	if isLiteralIp {
-		if firewall.Engine.EvaluateIp(hostname, fw) == "DENY" {
-			audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by IP Firewall")
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-	} else {
-		if firewall.Engine.EvaluateDomain(hostname, fw) == "DENY" {
-			audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by Domain Firewall")
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-	}
-
-	var targetIp string
-	if isLiteralIp {
-		targetIp = hostname
-	} else {
-		ips, err := h.resolveHost(hostname, cfg)
-		if err != nil || len(ips) == 0 {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		targetIp = ips[0]
-	}
-
-	if firewall.Engine.EvaluateIp(targetIp, fw) == "DENY" {
-		audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by IP Firewall")
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-
-	if firewall.Engine.EvaluateOutbound(targetIp, fw) == "DENY" {
-		audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by SSRF Policy")
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
 	var targetUrl *url.URL
 	if strings.HasPrefix(reqUrl, "http://") || strings.HasPrefix(reqUrl, "https://") {
-		targetUrl, _ = url.Parse(reqUrl)
+		var parseErr error
+		targetUrl, parseErr = url.Parse(reqUrl)
+		if parseErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if targetUrl.Hostname() != "" && !strings.EqualFold(targetUrl.Hostname(), hostname) {
+			audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 400, "Host header mismatch with request URI")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("Bad Request: Host header mismatch with request URI"))
+			return
+		}
 	} else {
-		targetUrl, _ = url.Parse("http://" + rawHost + reqUrl)
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		var parseErr error
+		targetUrl, parseErr = url.Parse(scheme + "://" + rawHost + reqUrl)
+		if parseErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if targetUrl.Path == "" {
+			targetUrl.Path = "/"
+		}
 	}
+
+	destPort := targetUrl.Port()
+	if destPort == "" {
+		if targetUrl.Scheme == "https" {
+			destPort = "443"
+		} else {
+			destPort = "80"
+		}
+	}
+
+	targetIpCandidate := hostname
+	if ips, rerr := resolveHost(hostname, cfg); rerr == nil && len(ips) > 0 {
+		targetIpCandidate = ips[0]
+	}
+
+	if isCrossClientBlocked(clientIp, targetIpCandidate, cfg) {
+		audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked: Client Isolation Policy Violation")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("403 Forbidden: Client Isolation Policy Violation\n"))
+		return
+	}
+
+	validatedIps, err := h.validateTargetFirewall(targetUrl.String(), cfg)
+	if err != nil {
+		audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked by Security Firewall: "+err.Error())
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("403 Forbidden: Blocked by Security Firewall\n"))
+		return
+	}
+
+	destPortNum, _ := strconv.Atoi(destPort)
+	if isControlPlaneTarget(destPortNum, validatedIps, clientIp, cfg) {
+		audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 403, "Blocked: Prohibited access to Control Plane port")
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	if len(validatedIps) == 0 {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	targetIp := validatedIps[0]
+
+	customReqHeaders := make(map[string]string)
+	if len(cfg.ClientHeaders) > 0 {
+		injectDecryptedHeaders(customReqHeaders, cfg.ClientHeaders)
+	}
+	if starHost, ok := cfg.Hosts["*"]; ok && starHost.HttpProxy != nil {
+		injectDecryptedHeaders(customReqHeaders, starHost.HttpProxy.Headers)
+		matchAndInjectUrlRules(customReqHeaders, starHost.HttpProxy.UrlRules, targetUrl.Path, reqUrl)
+	}
+
 	h.doHttpProxy(
 		w, r,
 		targetUrl, targetIp,
@@ -686,7 +750,7 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 		clientIp,
 		h.getCircuitBreaker(hostname),
 		targetIp,
-		nil, nil,
+		customReqHeaders, nil,
 		0,
 		nil,
 		true,
@@ -712,7 +776,7 @@ func (h *HttpHandler) doHttpProxy(
 	if targetUrl.RawQuery != "" {
 		reqUrl += "?" + targetUrl.RawQuery
 	}
-	loopToken := h.generateLoopToken(reqUrl, clientIp)
+	loopToken := h.generateLoopToken(reqUrl)
 
 	var bodyBytes []byte
 	if forwardBody && r.Method != "GET" && r.Method != "HEAD" && r.Body != nil {
@@ -724,9 +788,22 @@ func (h *HttpHandler) doHttpProxy(
 		}
 		var err error
 		if maxBodyBytes > 0 {
-			bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+			bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+			if err == nil && int64(len(bodyBytes)) > maxBodyBytes {
+				audit.Logger.HTTP(clientIp, r.Method, hostname, reqUrl, 413, "Payload exceeds maxRequestBodyBytes")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte("<h1>413 Payload Too Large</h1>"))
+				return
+			}
 		} else {
-			bodyBytes, err = io.ReadAll(r.Body)
+			const defaultMaxBufferBytes = 64 * 1024 * 1024
+			bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, defaultMaxBufferBytes+1))
+			if err == nil && int64(len(bodyBytes)) > defaultMaxBufferBytes {
+				audit.Logger.HTTP(clientIp, r.Method, hostname, reqUrl, 413, "Payload exceeds safety buffer limit (64MB)")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = w.Write([]byte("<h1>413 Payload Too Large</h1>"))
+				return
+			}
 		}
 		if err != nil {
 			h.handleHttpFault(err, clientIp, r.Method, hostname, reqUrl, w)
@@ -734,6 +811,7 @@ func (h *HttpHandler) doHttpProxy(
 		}
 	}
 
+	headersSent := false
 	executeProxy := func() error {
 		var bodyReader io.Reader
 		if bodyBytes != nil {
@@ -749,9 +827,9 @@ func (h *HttpHandler) doHttpProxy(
 			}
 		}
 
-		dialAddr := fmt.Sprintf("%s:%s", targetIp, destPort)
+		dialAddr := net.JoinHostPort(targetIp, destPort)
 
-		proxyURL, err := h.getUpstreamProxy(targetUrl)
+		proxyURL, err := getUpstreamProxy(cfg, targetUrl)
 		transport := &http.Transport{
 			Proxy: func(req *http.Request) (*url.URL, error) {
 				return proxyURL, nil
@@ -759,12 +837,13 @@ func (h *HttpHandler) doHttpProxy(
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				dialer := net.Dialer{Timeout: 5 * time.Second}
 				if proxyURL != nil {
-					return dialer.Dial(network, addr)
+					return dialer.DialContext(ctx, network, addr)
 				}
-				return dialer.Dial(network, dialAddr)
+				return dialer.DialContext(ctx, network, dialAddr)
 			},
 			IdleConnTimeout: h.idleTimeout,
 		}
+		defer transport.CloseIdleConnections()
 
 		if targetUrl.Scheme == "https" {
 			if clientTls == nil {
@@ -772,6 +851,9 @@ func (h *HttpHandler) doHttpProxy(
 			}
 			if clientTls.ServerName == "" {
 				clientTls.ServerName = hostname
+			}
+			if clientTls.MinVersion == 0 {
+				clientTls.MinVersion = tls.VersionTLS12
 			}
 			transport.TLSClientConfig = clientTls
 		}
@@ -798,18 +880,31 @@ func (h *HttpHandler) doHttpProxy(
 			upReq.ContentLength = 0
 		}
 
-		for k, vv := range r.Header {
-			lowerK := strings.ToLower(k)
-			isHop := false
-			for _, hop := range hopByHopHeaders {
-				if hop == lowerK {
-					isHop = true
-					break
+		isWebSocketUpgrade := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+		connHops := make(map[string]bool)
+		for _, v := range r.Header["Connection"] {
+			for _, token := range strings.Split(v, ",") {
+				if t := strings.ToLower(strings.TrimSpace(token)); t != "" {
+					if isWebSocketUpgrade && (t == "upgrade" || t == "websocket") {
+						continue
+					}
+					connHops[t] = true
 				}
 			}
-			if !isHop && lowerK != "content-length" {
-				upReq.Header[k] = vv
+		}
+
+		for k, vv := range r.Header {
+			lowerK := strings.ToLower(k)
+			if !isWebSocketUpgrade && lowerK == "upgrade" {
+				continue
 			}
+			if isHopByHop(lowerK) || lowerK == "content-length" || connHops[lowerK] {
+				if lowerK == "te" && len(vv) == 1 && strings.EqualFold(vv[0], "trailers") {
+					upReq.Header[k] = vv
+				}
+				continue
+			}
+			upReq.Header[k] = vv
 		}
 
 		upReq.Host = targetUrl.Host
@@ -823,6 +918,11 @@ func (h *HttpHandler) doHttpProxy(
 			}
 		}
 
+		if isWebSocketUpgrade {
+			upReq.Header.Set("Connection", "Upgrade")
+			upReq.Header.Set("Upgrade", "websocket")
+		}
+
 		for k, v := range customReqHeaders {
 			upReq.Header.Set(k, v)
 		}
@@ -833,33 +933,81 @@ func (h *HttpHandler) doHttpProxy(
 		}
 		defer resp.Body.Close()
 
+		respConnHops := make(map[string]bool)
+		for _, v := range resp.Header["Connection"] {
+			for _, token := range strings.Split(v, ",") {
+				if t := strings.ToLower(strings.TrimSpace(token)); t != "" {
+					if isWebSocketUpgrade && (t == "upgrade" || t == "websocket") {
+						continue
+					}
+					respConnHops[t] = true
+				}
+			}
+		}
+
 		for k, vv := range resp.Header {
 			lowerK := strings.ToLower(k)
-			isHop := false
-			for _, hop := range hopByHopHeaders {
-				if hop == lowerK {
-					isHop = true
-					break
-				}
+			if isHopByHop(lowerK) || fingerprintHeadersMap[lowerK] || respConnHops[lowerK] {
+				continue
 			}
-			isScrubbed := false
-			for _, scr := range fingerprintHeadersToScrub {
-				if scr == lowerK {
-					isScrubbed = true
-					break
-				}
-			}
-			if !isHop && !isScrubbed {
-				w.Header()[k] = vv
-			}
+			w.Header()[k] = vv
 		}
 
 		for k, v := range customResHeaders {
 			w.Header().Set(k, v)
 		}
 
+		headersSent = true
 		w.WriteHeader(resp.StatusCode)
 		audit.Logger.HTTP(clientIp, r.Method, hostname, targetUrl.Path, resp.StatusCode, auditUrl)
+
+		if isWebSocketUpgrade && resp.StatusCode == http.StatusSwitchingProtocols {
+			if rwc, ok := resp.Body.(io.ReadWriteCloser); ok {
+				if hijacker, ok := w.(http.Hijacker); ok {
+					clientConn, rw, err := hijacker.Hijack()
+					if err == nil {
+						defer clientConn.Close()
+						if h.idleTimeout > 0 {
+							_ = clientConn.SetDeadline(time.Now().Add(h.idleTimeout))
+						} else {
+							_ = clientConn.SetDeadline(time.Time{})
+						}
+						var clientReader io.Reader = clientConn
+						if rw != nil && rw.Reader.Buffered() > 0 {
+							clientReader = io.MultiReader(io.LimitReader(rw.Reader, int64(rw.Reader.Buffered())), clientConn)
+						}
+						var wg sync.WaitGroup
+						wg.Add(2)
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									audit.Logger.Error(fmt.Sprintf("HTTP websocket copy client->upstream panic: %v", r))
+								}
+								wg.Done()
+							}()
+							_, _ = io.Copy(rwc, clientReader)
+							if cw, ok := rwc.(interface{ CloseWrite() error }); ok {
+								_ = cw.CloseWrite()
+							}
+						}()
+						go func() {
+							defer func() {
+								if r := recover(); r != nil {
+									audit.Logger.Error(fmt.Sprintf("HTTP websocket copy upstream->client panic: %v", r))
+								}
+								wg.Done()
+							}()
+							_, _ = io.Copy(clientConn, rwc)
+							if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
+								_ = cw.CloseWrite()
+							}
+						}()
+						wg.Wait()
+						return nil
+					}
+				}
+			}
+		}
 
 		flusher, isFlusher := w.(http.Flusher)
 		buf := make([]byte, 4096)
@@ -867,7 +1015,8 @@ func (h *HttpHandler) doHttpProxy(
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
 				if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-					return writeErr
+					// Client disconnected during body streaming; not an upstream circuit failure
+					return nil
 				}
 				if isFlusher {
 					flusher.Flush()
@@ -885,7 +1034,11 @@ func (h *HttpHandler) doHttpProxy(
 
 	err := breaker.Execute(executeProxy)
 	if err != nil {
-		h.handleHttpFault(err, clientIp, r.Method, hostname, reqUrl, w)
+		if !headersSent {
+			h.handleHttpFault(err, clientIp, r.Method, hostname, reqUrl, w)
+		} else {
+			audit.Logger.HTTP(clientIp, r.Method, hostname, reqUrl, 502, "Upstream stream interrupted: "+err.Error())
+		}
 	}
 }
 
@@ -919,101 +1072,4 @@ func (h *HttpHandler) handleHttpFault(err error, clientIp string, reqMethod stri
 	audit.Logger.HTTP(clientIp, reqMethod, hostname, reqUrl, 502, "Upstream Offline/Fault")
 	w.WriteHeader(http.StatusBadGateway)
 	_, _ = w.Write([]byte("<h1>502 Bad Gateway</h1>"))
-}
-
-func resolveTlsMaterial(data string) ([]byte, error) {
-	if strings.Contains(data, "-----BEGIN") {
-		return []byte(data), nil
-	}
-	return os.ReadFile(data)
-}
-
-func loadTlsConfig(tc *config.TlsConfig) (*tls.Config, error) {
-	certBytes, err := resolveTlsMaterial(tc.Cert)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read cert: %w", err)
-	}
-	keyBytes, err := resolveTlsMaterial(tc.Key)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read key: %w", err)
-	}
-
-	cert, err := tls.X509KeyPair(certBytes, keyBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ServerName:   tc.ServerName,
-		MinVersion:   tls.VersionTLS12,
-	}
-
-	if tc.Ca != "" {
-		caBytes, err := resolveTlsMaterial(tc.Ca)
-		if err == nil {
-			caPool := x509.NewCertPool()
-			if caPool.AppendCertsFromPEM(caBytes) {
-				tlsCfg.RootCAs = caPool
-			}
-		}
-	}
-
-	return tlsCfg, nil
-}
-
-func (h *HttpHandler) getUpstreamProxy(targetUrl *url.URL) (*url.URL, error) {
-	h.mu.RLock()
-	httpProxyStr := h.cfg.UpstreamHttpProxy
-	httpsProxyStr := h.cfg.UpstreamHttpsProxy
-	noProxyStr := h.cfg.UpstreamNoProxy
-	h.mu.RUnlock()
-
-	var proxyStr string
-	if strings.ToLower(targetUrl.Scheme) == "https" {
-		proxyStr = httpsProxyStr
-	} else {
-		proxyStr = httpProxyStr
-	}
-
-	// If not configured in the config file, fallback to environment variables
-	if proxyStr == "" {
-		return http.ProxyFromEnvironment(&http.Request{URL: targetUrl})
-	}
-
-	// Respect no-proxy ignores if configured
-	if noProxyStr != "" {
-		hostname := strings.ToLower(targetUrl.Hostname())
-		ignored := false
-		for _, pattern := range strings.Split(noProxyStr, ",") {
-			pattern = strings.TrimSpace(strings.ToLower(pattern))
-			if pattern == "" {
-				continue
-			}
-			if pattern == "*" {
-				ignored = true
-				break
-			}
-			if strings.HasPrefix(pattern, ".") {
-				if strings.HasSuffix(hostname, pattern) || hostname == pattern[1:] {
-					ignored = true
-					break
-				}
-			} else {
-				if hostname == pattern || strings.HasSuffix(hostname, "."+pattern) {
-					ignored = true
-					break
-				}
-			}
-		}
-		if ignored {
-			return nil, nil
-		}
-	}
-
-	proxyURL, err := url.Parse(proxyStr)
-	if err != nil {
-		return nil, err
-	}
-	return proxyURL, nil
 }

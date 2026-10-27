@@ -43,41 +43,14 @@ func (s *DevDnsServer) normalizeHost(name string) string {
 func (s *DevDnsServer) IsLocalHost(name string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.cfg == nil || s.cfg.Hosts == nil {
-		return false
-	}
-	normalized := s.normalizeHost(name)
-	if normalized == "*" || normalized == "" {
-		return false
-	}
-	_, ok := s.cfg.Hosts[normalized]
+	_, ok := config.FindSpecificHostConfig(s.cfg, name)
 	return ok
 }
 
 func (s *DevDnsServer) findHostConfig(normalizedName string) (config.HostConfig, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	if !strings.Contains(normalizedName, "*") {
-		if val, ok := s.cfg.Hosts[normalizedName]; ok {
-			return val, true
-		}
-	}
-
-	labels := strings.Split(normalizedName, ".")
-	for i := 0; i < len(labels); i++ {
-		suffix := strings.Join(labels[i:], ".")
-		wildcardKey := "*." + suffix
-		if val, ok := s.cfg.Hosts[wildcardKey]; ok {
-			return val, true
-		}
-	}
-
-	if val, ok := s.cfg.Hosts["*"]; ok {
-		return val, true
-	}
-
-	return config.HostConfig{}, false
+	return config.FindHostConfig(s.cfg, normalizedName)
 }
 
 func (s *DevDnsServer) toTypeNumber(recordType string) uint16 {
@@ -121,6 +94,8 @@ func (s *DevDnsServer) toTypeString(t uint16) string {
 		return "SRV"
 	case config.DnsTypePTR:
 		return "PTR"
+	case config.DnsTypeANY:
+		return "ANY"
 	default:
 		return fmt.Sprintf("TYPE%d", t)
 	}
@@ -164,22 +139,50 @@ func (s *DevDnsServer) buildSingleAnswer(r config.DnsRecord) []byte {
 		rdata = EncodePTR(r.Target)
 	}
 
+	if rdata == nil {
+		return nil
+	}
+
+	ttl := uint32(300)
+	if s.cfg != nil && s.cfg.DnsCacheTtlMs > 0 {
+		ttl = uint32(s.cfg.DnsCacheTtlMs / 1000)
+		if ttl == 0 {
+			ttl = 1
+		}
+	}
+
 	entry := make([]byte, 10+len(rdata))
 	binary.BigEndian.PutUint16(entry[0:2], s.toTypeNumber(r.Type))
 	binary.BigEndian.PutUint16(entry[2:4], config.DnsClassIn)
-	binary.BigEndian.PutUint32(entry[4:8], 300)
+	binary.BigEndian.PutUint32(entry[4:8], ttl)
 	binary.BigEndian.PutUint16(entry[8:10], uint16(len(rdata)))
 	copy(entry[10:], rdata)
 
 	return entry
 }
 
-func (s *DevDnsServer) buildAnswers(hostConfig config.HostConfig, recordType uint16) [][]byte {
+func (s *DevDnsServer) buildAnswers(hostConfig config.HostConfig, recordType uint16, cfg *config.ServerConfig) [][]byte {
 	var answers [][]byte
+	var cnameAnswers [][]byte
 	for _, r := range hostConfig.Records {
-		if s.toTypeNumber(r.Type) == recordType {
-			answers = append(answers, s.buildSingleAnswer(r))
+		if r.Type == "AAAA" && !config.IsIpv6Enabled(cfg) {
+			continue
 		}
+		tNum := s.toTypeNumber(r.Type)
+		if tNum == recordType || recordType == config.DnsTypeANY {
+			ans := s.buildSingleAnswer(r)
+			if ans != nil {
+				answers = append(answers, ans)
+			}
+		} else if tNum == config.DnsTypeCNAME {
+			ans := s.buildSingleAnswer(r)
+			if ans != nil {
+				cnameAnswers = append(cnameAnswers, ans)
+			}
+		}
+	}
+	if len(answers) == 0 && len(cnameAnswers) > 0 {
+		return cnameAnswers
 	}
 	return answers
 }
@@ -198,7 +201,7 @@ func (s *DevDnsServer) GenerateErrorResponse(query []byte, rcode int) []byte {
 func BuildResponsePacket(id uint16, flags uint16, rcode int, questions []ParsedQuestion, answerBuffers [][]byte) []byte {
 	encoder := NewDnsWireFormat(nil)
 
-	combinedFlags := (flags &^ 0x8000) | config.FlagQR | config.FlagAA | uint16(rcode)
+	combinedFlags := (flags &^ 0x800f) | config.FlagQR | config.FlagAA | uint16(rcode & 0x0f)
 
 	encoder.WriteUint16(id)
 	encoder.WriteUint16(combinedFlags)
@@ -229,9 +232,12 @@ func BuildResponsePacket(id uint16, flags uint16, rcode int, questions []ParsedQ
 			continue
 		}
 		
-		targetQuestionIndex := int(ancount)
-		if targetQuestionIndex >= len(questions) {
-			targetQuestionIndex = len(questions) - 1
+		targetQuestionIndex := 0
+		if len(questions) > 1 {
+			targetQuestionIndex = int(ancount)
+			if targetQuestionIndex >= len(questions) {
+				targetQuestionIndex = len(questions) - 1
+			}
 		}
 
 		matchedOffset := uint16(12)
@@ -253,19 +259,30 @@ func BuildNoErrorResponse(id uint16, flags uint16, questions []ParsedQuestion) [
 	return BuildResponsePacket(id, flags, config.DnsRcodeNoError, questions, nil)
 }
 
-func (s *DevDnsServer) Resolve(query []byte, sourceIp string) []byte {
+func (s *DevDnsServer) Resolve(query []byte, sourceIp string) (res []byte) {
+	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("DNS Resolve panic recovered: %v", r))
+			if len(query) >= 12 {
+				res = s.GenerateErrorResponse(query, config.DnsRcodeServFail)
+			}
+		}
+	}()
 	if len(query) < 12 {
 		return nil
 	}
 
 	flags := binary.BigEndian.Uint16(query[2:4])
 
+	// Discard if already a response packet (QR bit set)
 	if (flags & 0x8000) != 0 {
 		return nil
 	}
 
-	if (flags & 0x0100) == 0 {
-		return nil
+	// Reject unsupported opcodes with RCODE 4 (Not Implemented) per RFC 1035
+	opcode := (flags >> 11) & 0x0f
+	if opcode != config.DnsOpcodeQuery {
+		return s.GenerateErrorResponse(query, config.DnsRcodeNotImp)
 	}
 
 	qdcount := binary.BigEndian.Uint16(query[4:6])
@@ -288,7 +305,18 @@ func (s *DevDnsServer) Resolve(query []byte, sourceIp string) []byte {
 		}{Name: q.Name, Type: s.toTypeString(q.Type)})
 	}
 
+	s.mu.RLock()
+	currCfg := s.cfg
+	s.mu.RUnlock()
+
+	effCfg := config.GetEffectiveConfig(currCfg, sourceIp)
+	fw := effCfg.Firewall
+	fallbackDns := effCfg.FallbackDns
+
 	cacheKey := s.cache.GenerateCacheKey(questions)
+	if len(effCfg.Clients) > 0 {
+		cacheKey += "@" + sourceIp
+	}
 	if cachedBytes, _, ok := s.cache.Get(cacheKey); ok {
 		cachedRcode := int(binary.BigEndian.Uint16(cachedBytes[2:4]) & 0xf)
 		isLocal := len(logQuestions) > 0 && s.IsLocalHost(logQuestions[0].Name)
@@ -300,11 +328,24 @@ func (s *DevDnsServer) Resolve(query []byte, sourceIp string) []byte {
 			responseCopy[0] = query[0]
 			responseCopy[1] = query[1]
 		}
+		// Echo client's question section to preserve query casing
+		qEnd := s.cache.skipQuestionSection(query, 12)
+		cEnd := s.cache.skipQuestionSection(cachedBytes, 12)
+		if qEnd > 12 && qEnd == cEnd && qEnd <= len(query) && qEnd <= len(responseCopy) {
+			copy(responseCopy[12:qEnd], query[12:qEnd])
+		}
 		return responseCopy
 	}
 
 	if len(questions) == 0 {
 		return s.GenerateErrorResponse(query, config.DnsRcodeNxDomain)
+	}
+
+	for _, q := range questions {
+		if firewall.Engine.EvaluateDomain(q.Name, fw) == "DENY" {
+			audit.Logger.Firewall(sourceIp, q.Name, "DENY", "Domain Blocked")
+			return s.GenerateErrorResponse(query, config.DnsRcodeRefused)
+		}
 	}
 
 	var answers [][]byte
@@ -313,42 +354,20 @@ func (s *DevDnsServer) Resolve(query []byte, sourceIp string) []byte {
 
 	for _, q := range questions {
 		normalizedName := s.normalizeHost(q.Name)
-		hostConfig, ok := s.findHostConfig(normalizedName)
+		hostConfig, ok := config.FindHostConfig(effCfg, normalizedName)
 		if !ok {
 			continue
 		}
 
 		allQuestionsUnknown = false
-		recordAnswers := s.buildAnswers(hostConfig, q.Type)
+		recordAnswers := s.buildAnswers(hostConfig, q.Type, effCfg)
 		if len(recordAnswers) > 0 {
 			answers = append(answers, recordAnswers...)
 			hasAnyMatch = true
 		}
 	}
 
-	s.mu.RLock()
-	fw := s.cfg.Firewall
-	fallbackDns := s.cfg.FallbackDns
-	s.mu.RUnlock()
-
 	if !hasAnyMatch && allQuestionsUnknown {
-		allowed := true
-		for _, q := range questions {
-			if firewall.Engine.EvaluateDomain(q.Name, fw) == "DENY" {
-				allowed = false
-				break
-			}
-		}
-
-		if !allowed {
-			var names []string
-			for _, q := range questions {
-				names = append(names, q.Name)
-			}
-			audit.Logger.Firewall(sourceIp, strings.Join(names, ", "), "DENY", "Domain Blocked")
-			return s.GenerateErrorResponse(query, config.DnsRcodeRefused)
-		}
-
 		if fallbackDns == "" {
 			resp := s.GenerateErrorResponse(query, config.DnsRcodeNxDomain)
 			s.cache.Put(cacheKey, resp)
@@ -389,7 +408,7 @@ func (s *DevDnsServer) HasRecord(name string, qtype uint16) bool {
 	}
 
 	for _, r := range hostConfig.Records {
-		if s.toTypeNumber(r.Type) == qtype {
+		if s.toTypeNumber(r.Type) == qtype || qtype == config.DnsTypeANY {
 			return true
 		}
 	}

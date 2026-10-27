@@ -7,6 +7,7 @@ rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
 echo "[dind-entrypoint] Bootstrapping gVisor telemetry directories..."
 mkdir -p /var/log/gvisor
 chmod 0777 /var/log/gvisor
+chmod -R a+r /app/config 2>/dev/null || true
 
 echo "[dind-entrypoint] Starting nested Docker daemon..."
 dockerd-entrypoint.sh &
@@ -59,6 +60,9 @@ if [ ! -f /app/config/ca.crt ]; then
 
     rm -f "$SRV_EXT_FILE" "$CLI_EXT_FILE"
 fi
+
+mkdir -p /app/config/clients
+chmod -R a+rX /app/config 2>/dev/null || true
 
 echo "[dind-entrypoint] Starting Ottergate and sandbox clients via inner Docker Compose..."
 docker compose -p app -f /app/docker/docker-compose.inner.yml up -d --build

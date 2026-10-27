@@ -21,9 +21,14 @@ This project is a Go port of the original Node.js implementation: [zonzon](https
 
 - **DNS Interception**: Serves local DNS mappings or forwards permitted queries to upstream resolvers.
 - **SSRF Protection**: Blocks private RFC 1918 subnets and cloud provider metadata services (`169.254.169.254`).
-- **Egress Filtering**: Restricts outbound connections to specific IP addresses and wildcard domains (e.g., `*.endpoint.ltd`).
-- **L7 Proxying & mTLS**: Proxies HTTP/HTTPS (via SNI) traffic, injects custom headers, and validates server certificates / upstream client certificates (mTLS).
-- **Secret Encryption**: Decrypts sensitive configuration headers in memory using AES-256-GCM.
+- **Client Sandbox Isolation**: Prevents lateral network movement between untrusted agent sandboxes.
+- **Egress Filtering**: Restricts outbound connections to specific IP addresses and wildcard domains (e.g., `*.openai.com`).
+- **L7 Proxying & mTLS**: Proxies HTTP/HTTPS traffic, injects custom headers, evaluates URL-specific header injection rules (`url_rules`), and validates upstream client certificates (mTLS).
+- **Per-Client Configuration Layering & Differential Persistence**: Supports dedicated per-client configuration files (`config/clients/<clientname>-<sanitized-ip>.json`, e.g. `clientname-172200101.json`). Clients can inject custom headers, add client-only hosts, or customize firewall rules. Only delta overrides are stored; unoverridden elements inherit from the global base configuration. Files are generated, updated, and pruned automatically via the Dashboard.
+- **IPv6 Dual-Stack & Toggle Control**: Full IPv6 resolution (AAAA records) and dual-stack proxy routing with an on/off control toggle in the visual dashboard and configuration (`"enableIpv6": true|false`).
+- **L4 SNI Passthrough**: Transparently tunnels TLS connections without terminating upstream certificates.
+- **Visual Dashboard & Autosave**: Web-based control plane featuring real-time telemetry, visual configuration editor with autosave, and sandbox isolation monitoring.
+- **Secret Encryption**: Encrypts sensitive configuration headers in memory and at rest using AES-256-GCM.
 
 ---
 
@@ -64,16 +69,15 @@ Configurations are stored in `config/config.json`:
       "malicious-domain.example"
     ],
     "allowlist_ips": [
-      "127.0.0.1",
       "172.21.0.100"
     ],
     "blocklist_ips": [
+      "127.0.0.1",
       "169.254.169.254",
       "100.100.100.200"
     ],
     "allowlist_ranges": [
-      "0.0.0.0/0",
-      "127.0.0.0/8"
+      "0.0.0.0/0"
     ],
     "blocklist_ranges": [
       "10.0.0.0/8",

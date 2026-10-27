@@ -50,3 +50,30 @@ func TestHKDF(t *testing.T) {
 		t.Fatalf("expected 32 derived bytes, got %d", len(derived))
 	}
 }
+
+func TestResolveTlsMaterial(t *testing.T) {
+	pemStr := "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----"
+	data, err := ResolveTlsMaterial(pemStr)
+	if err != nil {
+		t.Fatalf("failed to resolve inline PEM: %v", err)
+	}
+	if string(data) != pemStr {
+		t.Fatalf("expected %q, got %q", pemStr, string(data))
+	}
+
+	tmpFile, err := os.CreateTemp("", "testcert-*.pem")
+	if err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	_, _ = tmpFile.WriteString("file-content")
+	_ = tmpFile.Close()
+
+	fileData, err := ResolveTlsMaterial(tmpFile.Name())
+	if err != nil {
+		t.Fatalf("failed to resolve file material: %v", err)
+	}
+	if string(fileData) != "file-content" {
+		t.Fatalf("expected 'file-content', got %q", string(fileData))
+	}
+}

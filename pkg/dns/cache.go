@@ -1,25 +1,28 @@
 package dns
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
-type CacheEntry struct {
-	Response   []byte
-	InsertedAt time.Time
-	TtlMs      int
+type cacheItem struct {
+	key        string
+	response   []byte
+	insertedAt time.Time
+	ttlMs      int
 }
 
 type DnsCache struct {
 	mu         sync.Mutex
-	cacheMap   map[string]*CacheEntry
-	keyList    []string // simple slice to keep track of insertion order for eviction
+	cacheMap   map[string]*list.Element
+	lruList    *list.List
 	maxSize    int
 	defaultTtl int // in milliseconds
 }
@@ -29,7 +32,8 @@ func NewDnsCache(maxSize int, defaultTtlMs int) *DnsCache {
 		maxSize = 1024
 	}
 	return &DnsCache{
-		cacheMap:   make(map[string]*CacheEntry),
+		cacheMap:   make(map[string]*list.Element),
+		lruList:    list.New(),
 		maxSize:    maxSize,
 		defaultTtl: defaultTtlMs,
 	}
@@ -38,8 +42,10 @@ func NewDnsCache(maxSize int, defaultTtlMs int) *DnsCache {
 func (c *DnsCache) GenerateCacheKey(questions []ParsedQuestion) string {
 	var rawParts []string
 	for _, q := range questions {
-		rawParts = append(rawParts, fmt.Sprintf("%s:%d", hex.EncodeToString([]byte(q.Name)), q.Type))
+		normName := strings.ToLower(strings.TrimRight(strings.TrimSpace(q.Name), "."))
+		rawParts = append(rawParts, fmt.Sprintf("%s:%d", hex.EncodeToString([]byte(normName)), q.Type))
 	}
+	sort.Strings(rawParts)
 	raw := strings.Join(rawParts, "|")
 	h := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(h[:])
@@ -53,19 +59,21 @@ func (c *DnsCache) Get(key string) ([]byte, int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	entry, ok := c.cacheMap[key]
+	elem, ok := c.cacheMap[key]
 	if !ok {
 		return nil, 0, false
 	}
 
-	elapsed := int(time.Since(entry.InsertedAt).Milliseconds())
+	item := elem.Value.(*cacheItem)
+	elapsed := int(time.Since(item.insertedAt).Milliseconds())
 	if elapsed >= c.defaultTtl {
-		c.deleteKey(key)
+		c.lruList.Remove(elem)
+		delete(c.cacheMap, key)
 		return nil, 0, false
 	}
 
 	// Move to back (most recently used)
-	c.touchKey(key)
+	c.lruList.MoveToBack(elem)
 
 	remainingTtlMs := c.defaultTtl - elapsed
 	remainingSeconds := remainingTtlMs / 1000
@@ -74,7 +82,7 @@ func (c *DnsCache) Get(key string) ([]byte, int, bool) {
 	}
 
 	// Rewrite response TTL
-	rewritten := c.rewriteResponseTtl(entry.Response, uint32(remainingSeconds))
+	rewritten := c.rewriteResponseTtl(item.response, uint32(remainingSeconds))
 	return rewritten, remainingTtlMs, true
 }
 
@@ -86,62 +94,47 @@ func (c *DnsCache) Put(key string, response []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// If key already exists, update it
-	if _, ok := c.cacheMap[key]; ok {
-		c.cacheMap[key] = &CacheEntry{
-			Response:   response,
-			InsertedAt: time.Now(),
-			TtlMs:      c.defaultTtl,
-		}
-		c.touchKey(key)
-		return
-	}
-
-	// Check max size eviction
-	for len(c.cacheMap) >= c.maxSize {
-		c.evictOldest()
-	}
-
 	remainingSeconds := c.defaultTtl / 1000
 	if remainingSeconds <= 0 {
 		remainingSeconds = 1
 	}
 	modified := c.rewriteResponseTtl(response, uint32(remainingSeconds))
 
-	c.cacheMap[key] = &CacheEntry{
-		Response:   modified,
-		InsertedAt: time.Now(),
-		TtlMs:      c.defaultTtl,
-	}
-	c.keyList = append(c.keyList, key)
-}
-
-func (c *DnsCache) touchKey(key string) {
-	for i, k := range c.keyList {
-		if k == key {
-			c.keyList = append(c.keyList[:i], c.keyList[i+1:]...)
-			break
-		}
-	}
-	c.keyList = append(c.keyList, key)
-}
-
-func (c *DnsCache) deleteKey(key string) {
-	delete(c.cacheMap, key)
-	for i, k := range c.keyList {
-		if k == key {
-			c.keyList = append(c.keyList[:i], c.keyList[i+1:]...)
-			break
-		}
-	}
-}
-
-func (c *DnsCache) evictOldest() {
-	if len(c.keyList) == 0 {
+	// If key already exists, update it
+	if elem, ok := c.cacheMap[key]; ok {
+		item := elem.Value.(*cacheItem)
+		item.response = modified
+		item.insertedAt = time.Now()
+		item.ttlMs = c.defaultTtl
+		c.lruList.MoveToBack(elem)
 		return
 	}
-	oldest := c.keyList[0]
-	c.deleteKey(oldest)
+
+	// Evict oldest until within maxSize
+	for c.lruList.Len() >= c.maxSize {
+		oldest := c.lruList.Front()
+		if oldest == nil {
+			break
+		}
+		oldestItem := oldest.Value.(*cacheItem)
+		delete(c.cacheMap, oldestItem.key)
+		c.lruList.Remove(oldest)
+	}
+
+	item := &cacheItem{
+		key:        key,
+		response:   modified,
+		insertedAt: time.Now(),
+		ttlMs:      c.defaultTtl,
+	}
+	elem := c.lruList.PushBack(item)
+	c.cacheMap[key] = elem
+}
+
+func (c *DnsCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lruList.Len()
 }
 
 func (c *DnsCache) skipQuestionSection(buffer []byte, offset int) int {
@@ -204,6 +197,9 @@ func (c *DnsCache) rewriteResponseTtl(response []byte, newTtl uint32) []byte {
 			break
 		}
 		rdlength := binary.BigEndian.Uint16(response[rdLengthOffset:])
+		if rdLengthOffset+2+int(rdlength) > len(response) {
+			break
+		}
 		offset = rdLengthOffset + 2 + int(rdlength) // skip TTL, rdlength and rdata
 	}
 

@@ -14,6 +14,15 @@ def run_command(cmd):
         return None
 
 def main():
+    try:
+        res = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", CONTAINER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.stdout.strip() != "true":
+            print(f"[FAIL] Sandbox container '{CONTAINER}' is not active.")
+            sys.exit(1)
+    except Exception as e:
+        print(f"[FAIL] Error checking container status: {e}")
+        sys.exit(1)
+
     print("====================================================")
     print("      gVisor Python Feature Audit & Diagnostics     ")
     print("====================================================")

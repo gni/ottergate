@@ -2,24 +2,16 @@
   "port": 53,
   "httpPort": 80,
   "httpsPort": 443,
-  "upstreamHttpProxy": "",
-  "upstreamHttpsProxy": "",
-  "upstreamNoProxy": "",
   "tls": {
     "cert": "/app/config/server.crt",
     "key": "/app/config/server.key",
     "ca": "/app/config/ca.crt",
     "serverName": "ottergate.loop"
   },
-  "dotPort": null,
-  "dohPort": null,
+  "dotPort": 853,
+  "dohPort": 8443,
   "fallbackDns": "1.1.1.1",
-  "dnsCacheMaxSize": 1024,
-  "dnsCacheTtlMs": 300000,
-  "maxTcpConnections": 1000,
-  "tcpIdleTimeoutMs": 0,
-  "rateLimitMaxRequests": 200,
-  "rateLimitWindowMs": 1000,
+  "enableIpv6": true,
   "firewall": {
     "defaultPolicy": "deny",
     "allowlist_domains": [
@@ -44,24 +36,20 @@
       "github.com",
       "*.githubusercontent.com",
       "secure-api.loop",
+      "api-gateway.loop",
       "ottergate.loop",
-      "pi.dev"
+      "sni-passthrough.loop",
+      "pi.dev",
+      "redirect.loop",
+      "test-records.loop"
     ],
     "blocklist_domains": [
       "*.malicious-domain.example",
       "malicious-domain.example"
     ],
-    "allowlist_ips": [
-      "127.0.0.1",
-      "172.21.0.100"
-    ],
-    "blocklist_ips": [
-      "169.254.169.254",
-      "100.100.100.200"
-    ],
     "allowlist_ranges": [
       "0.0.0.0/0",
-      "127.0.0.0/8"
+      "::/0"
     ],
     "blocklist_ranges": [
       "10.0.0.0/8",
@@ -69,15 +57,28 @@
       "192.168.0.0/16",
       "127.0.0.0/8",
       "169.254.0.0/16"
+    ],
+    "allowlist_ips": [
+      "172.21.0.100"
+    ],
+    "blocklist_ips": [
+      "127.0.0.1",
+      "169.254.169.254",
+      "100.100.100.200"
     ]
   },
   "controlPlane": {
     "enabled": true,
     "port": 8080,
-    "socketPath": "",
-    "apiKey": null,
-    "tls": null
+    "apiKey": null
   },
+  "dnsCacheMaxSize": 1024,
+  "dnsCacheTtlMs": 300000,
+  "maxTcpConnections": 1000,
+  "tcpIdleTimeoutMs": 30000,
+  "rateLimitMaxRequests": 200,
+  "rateLimitWindowMs": 1000,
+  "upstreamNoProxy": "localhost,127.0.0.1,.local",
   "hosts": {
     "*": {
       "records": [
@@ -87,7 +88,7 @@
         }
       ]
     },
-    "intercept.ai.loop": {
+    "api-gateway.loop": {
       "records": [
         {
           "type": "A",
@@ -96,49 +97,21 @@
       ],
       "http_proxy": {
         "enabled": true,
-        "upstream": "http://127.0.0.1:3000",
+        "upstream": "https://api.openai.com",
         "headers": {
-          "X-Environment": "Test-Mesh-PROD"
+          "X-Custom-Routing": "v1:83e18390aab306ee7ba6fece:e4789146388e9cbc9cb8f0835e71bd66:eb95ce7bfbf64f28522dbf64aa"
         },
-        "forwardRequestBody": false,
-        "maxRequestBodyBytes": 1048576,
-        "clientTls": null
-      }
-    },
-    "redirect.loop": {
-      "records": [
-        {
-          "type": "A",
-          "address": "0.0.0.0"
-        }
-      ],
-      "redirect": {
-        "enabled": false,
-        "code": 302,
-        "target": "https://github.com/archive/main"
-      }
-    },
-    "secure-api.loop": {
-      "records": [
-        {
-          "type": "A",
-          "address": "172.20.0.53"
-        }
-      ],
-      "http_proxy": {
-        "enabled": true,
-        "upstream": "https://172.21.0.100:1234",
-        "headers": {
-          "X-Environment": "Test-Mesh-PROD"
-        },
-        "forwardRequestBody": false,
-        "maxRequestBodyBytes": 1048576,
-        "clientTls": {
-          "cert": "/app/config/client.crt",
-          "key": "/app/config/client.key",
-          "ca": "/app/config/ca.crt",
-          "serverName": "ottergate.loop"
-        }
+        "url_rules": [
+          {
+            "path": "/v1/chat/completions",
+            "headers": {
+              "X-Injected-Model-Route": "v1:317e67c980f6e839c846ce42:2daae8a7752b3da4afdee22027a7fd58:e55a8f2858899c20015a9fa66afb9149d39859"
+            },
+            "upstream": "https://api.openai.com"
+          }
+        ],
+        "forwardRequestBody": true,
+        "maxRequestBodyBytes": 10485760
       }
     },
     "ottergate.loop": {
@@ -156,6 +129,62 @@
         "enabled": true,
         "code": 301,
         "target": "https://ottergate.loop"
+      }
+    },
+    "redirect.loop": {
+      "records": [
+        {
+          "type": "A",
+          "address": "172.20.0.53"
+        }
+      ],
+      "redirect": {
+        "enabled": true,
+        "code": 302,
+        "target": "https://github.com/archive/main"
+      }
+    },
+    "secure-api.loop": {
+      "records": [
+        {
+          "type": "A",
+          "address": "172.20.0.53"
+        }
+      ],
+      "http_proxy": {
+        "enabled": true,
+        "upstream": "https://172.21.0.100:1234",
+        "headers": {
+          "X-Environment": "v1:f6b86138d75e2e01284ddadb:d3081bdb021e88fd46f1aa1ebdbdc4ee:8ae7caaeda17c74ad0fc44a2dbd4"
+        },
+        "url_rules": [
+          {
+            "path": "/test-headers",
+            "headers": {
+              "X-Url-Rule-Injected": "v1:32fde78b49eef268a536de37:b8a822ccde0cae2a46d0bbf85ac72ccc:3eb8631f14494e4cb2d785f0103284"
+            }
+          }
+        ],
+        "forwardRequestBody": true,
+        "maxRequestBodyBytes": 1048576,
+        "clientTls": {
+          "cert": "/app/config/client.crt",
+          "key": "/app/config/client.key",
+          "ca": "/app/config/ca.crt",
+          "serverName": "ottergate.loop"
+        }
+      }
+    },
+    "sni-passthrough.loop": {
+      "records": [
+        {
+          "type": "A",
+          "address": "172.20.0.53"
+        }
+      ],
+      "tls_proxy": {
+        "targetPort": 8443,
+        "targetIp": "172.21.0.100"
       }
     },
     "test-records.loop": {
@@ -185,21 +214,18 @@
           "target": "ns1.test-records.loop"
         },
         {
-          "type": "CNAME",
-          "target": "test-records.loop"
-        },
-        {
           "type": "PTR",
           "target": "test-records.loop"
         },
         {
           "type": "SRV",
+          "target": "sip.test-records.loop",
           "priority": 10,
           "weight": 5,
-          "port": 5060,
-          "target": "sip.test-records.loop"
+          "port": 5060
         }
       ]
     }
   }
 }
+

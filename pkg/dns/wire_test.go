@@ -137,3 +137,22 @@ func TestDnsRecordEncoders(t *testing.T) {
 		t.Errorf("unexpected EncodePTR target decoded: %q", name)
 	}
 }
+
+func TestWireDomainNameOverlongLabelTruncation(t *testing.T) {
+	// A label longer than 63 characters must be truncated to 63 chars to adhere to RFC 1035
+	longLabel := strings.Repeat("a", 100)
+	dw := NewDnsWireFormat(nil)
+	dw.WriteDomainName(longLabel + ".example.com")
+	data := dw.Finish()
+
+	// Verify first label length byte is exactly 63
+	if data[0] != 63 {
+		t.Errorf("expected first label length byte to be 63, got %d", data[0])
+	}
+	dwReader := NewDnsWireFormat(data)
+	decoded := dwReader.ReadDomainName()
+	expected := strings.Repeat("a", 63) + ".example.com"
+	if decoded != expected {
+		t.Errorf("expected %q, got %q", expected, decoded)
+	}
+}

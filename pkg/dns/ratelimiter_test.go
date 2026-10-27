@@ -57,3 +57,30 @@ func TestRateLimiterEviction(t *testing.T) {
 		t.Error("expected 2.2.2.2 and 3.3.3.3 to be retained in rate limiter")
 	}
 }
+
+func TestRateLimiterSafeDefaultsAndDestroy(t *testing.T) {
+	// Zero/negative values should safely fallback to defaults and not panic in NewTicker
+	rl := NewRateLimiter(0, 0, 0)
+	if rl.window <= 0 {
+		t.Errorf("expected positive window, got %v", rl.window)
+	}
+	if rl.maxRequests <= 0 {
+		t.Errorf("expected positive maxRequests, got %d", rl.maxRequests)
+	}
+	if rl.maxTrackedIps <= 0 {
+		t.Errorf("expected positive maxTrackedIps, got %d", rl.maxTrackedIps)
+	}
+
+	if !rl.Allow("1.2.3.4") {
+		t.Error("expected request to be allowed")
+	}
+
+	// Double destroy should not panic
+	rl.Destroy()
+	rl.Destroy()
+
+	// Allow after destroy returns false and does not panic
+	if rl.Allow("1.2.3.4") {
+		t.Error("expected Allow to return false after Destroy")
+	}
+}

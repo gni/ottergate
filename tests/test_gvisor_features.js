@@ -4,6 +4,17 @@ const { execSync } = require('child_process');
 
 const CONTAINER = "ottergate-sandbox-client";
 
+try {
+    const running = execSync(`docker inspect -f '{{.State.Running}}' ${CONTAINER} 2>/dev/null`, { encoding: 'utf8' }).trim();
+    if (running !== 'true') {
+        console.error(`[FAIL] Sandbox container '${CONTAINER}' is not active.`);
+        process.exit(1);
+    }
+} catch (e) {
+    console.error(`[FAIL] Sandbox container '${CONTAINER}' is not active.`);
+    process.exit(1);
+}
+
 function runCommand(cmd) {
     try {
         return execSync(cmd, { encoding: 'utf8' }).trim();

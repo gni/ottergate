@@ -3,19 +3,19 @@ package dns
 import (
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 	"ottergate/pkg/audit"
 	"ottergate/pkg/config"
+	"ottergate/pkg/crypto"
 	"ottergate/pkg/firewall"
 )
 
@@ -46,6 +46,7 @@ type DnsHandler struct {
 	maxTcpConns  int
 	idleTimeout  time.Duration
 	stopChan     chan struct{}
+	stopOnce     sync.Once
 
 	activeTcpConns    map[net.Conn]bool
 	upstreamTcpConns  map[net.Conn]bool
@@ -112,47 +113,6 @@ func (h *DnsHandler) UpdateConfig(newCfg *config.ServerConfig) {
 	}
 }
 
-func resolveTlsMaterial(data string) ([]byte, error) {
-	if strings.Contains(data, "-----BEGIN") {
-		return []byte(data), nil
-	}
-	return os.ReadFile(data)
-}
-
-func loadTlsConfig(tc *config.TlsConfig) (*tls.Config, error) {
-	tlsCfg := &tls.Config{
-		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			certBytes, err := resolveTlsMaterial(tc.Cert)
-			if err != nil {
-				return nil, fmt.Errorf("failed to read cert: %w", err)
-			}
-			keyBytes, err := resolveTlsMaterial(tc.Key)
-			if err != nil {
-				return nil, fmt.Errorf("failed to read key: %w", err)
-			}
-			cert, err := tls.X509KeyPair(certBytes, keyBytes)
-			if err != nil {
-				return nil, err
-			}
-			return &cert, nil
-		},
-		MinVersion:   tls.VersionTLS13,
-	}
-
-	if tc.Ca != "" {
-		caBytes, err := resolveTlsMaterial(tc.Ca)
-		if err == nil {
-			caPool := x509.NewCertPool()
-			if caPool.AppendCertsFromPEM(caBytes) {
-				tlsCfg.ClientCAs = caPool
-				tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
-			}
-		}
-	}
-
-	return tlsCfg, nil
-}
-
 func (h *DnsHandler) Start() error {
 	if err := h.startUdp(); err != nil {
 		return err
@@ -164,48 +124,52 @@ func (h *DnsHandler) Start() error {
 
 	h.mu.Lock()
 	tc := h.cfg.Tls
-	dotPort := 853
+	dotPort := 0
 	if h.cfg.DotPort != nil {
 		dotPort = *h.cfg.DotPort
 	}
-	dohPort := 8443
+	dohPort := 0
 	if h.cfg.DohPort != nil {
 		dohPort = *h.cfg.DohPort
 	}
 	h.mu.Unlock()
 
 	if tc != nil {
-		tlsCfg, err := loadTlsConfig(tc)
+		tlsCfg, err := crypto.LoadServerTlsConfig(tc)
 		if err != nil {
 			audit.Logger.Error(fmt.Sprintf("[DNS-TLS] TLS initialization bypassed: %s. DoT/DoH will not be handled.", err.Error()))
 		} else {
-			dotAddr := fmt.Sprintf("0.0.0.0:%d", dotPort)
-			l, err := tls.Listen("tcp", dotAddr, tlsCfg)
-			if err != nil {
-				_ = h.Stop()
-				return err
-			}
-			h.dotListener = l
-			audit.Logger.System(fmt.Sprintf("DoT (DNS over TLS) isolated boundary listening on port %d", dotPort))
-			go h.acceptLoop(h.dotListener)
-
-			dohAddr := fmt.Sprintf("0.0.0.0:%d", dohPort)
-			mux := http.NewServeMux()
-			mux.HandleFunc("/dns-query", h.handleDohRequest)
-			h.dohServer = &http.Server{
-				Addr:         dohAddr,
-				Handler:      mux,
-				TLSConfig:    tlsCfg,
-				ReadTimeout:  5 * time.Second,
-				WriteTimeout: 5 * time.Second,
-				IdleTimeout:  h.idleTimeout,
-			}
-			audit.Logger.System(fmt.Sprintf("DoH (DNS over HTTPS) isolated boundary listening on port %d", dohPort))
-			go func() {
-				if err := h.dohServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
-					audit.Logger.Error(fmt.Sprintf("DoH server execution fault: %s", err.Error()))
+			if dotPort > 0 {
+				dotAddr := fmt.Sprintf("0.0.0.0:%d", dotPort)
+				l, err := tls.Listen("tcp", dotAddr, tlsCfg)
+				if err != nil {
+					_ = h.Stop()
+					return err
 				}
-			}()
+				h.dotListener = l
+				audit.Logger.System(fmt.Sprintf("DoT (DNS over TLS) isolated listening on port %d", dotPort))
+				go h.acceptLoop(h.dotListener)
+			}
+
+			if dohPort > 0 {
+				dohAddr := fmt.Sprintf("0.0.0.0:%d", dohPort)
+				mux := http.NewServeMux()
+				mux.HandleFunc("/dns-query", h.handleDohRequest)
+				h.dohServer = &http.Server{
+					Addr:         dohAddr,
+					Handler:      mux,
+					TLSConfig:    tlsCfg,
+					ReadTimeout:  5 * time.Second,
+					WriteTimeout: 5 * time.Second,
+					IdleTimeout:  h.idleTimeout,
+				}
+				audit.Logger.System(fmt.Sprintf("DoH (DNS over HTTPS) isolated listening on port %d", dohPort))
+				go func() {
+					if err := h.dohServer.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+						audit.Logger.Error(fmt.Sprintf("DoH server execution fault: %s", err.Error()))
+					}
+				}()
+			}
 		}
 	}
 
@@ -213,7 +177,9 @@ func (h *DnsHandler) Start() error {
 }
 
 func (h *DnsHandler) Stop() error {
-	close(h.stopChan)
+	h.stopOnce.Do(func() {
+		close(h.stopChan)
+	})
 
 	if h.rateLimiter != nil {
 		h.rateLimiter.Destroy()
@@ -291,6 +257,10 @@ func (h *DnsHandler) acceptLoop(l net.Listener) {
 			case <-h.stopChan:
 				return
 			default:
+				if errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "use of closed network connection") {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
 				continue
 			}
 		}
@@ -313,20 +283,6 @@ func (h *DnsHandler) isRateLimited(ip string) bool {
 		return false
 	}
 	return !h.rateLimiter.Allow(ip)
-}
-
-func (h *DnsHandler) isPrivateIp(ipStr string) bool {
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
-		return false
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		b0 := ip4[0]
-		b1 := ip4[1]
-		return b0 == 127 || b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168)
-	}
-	norm := strings.ToLower(ip.String())
-	return norm == "::1" || strings.HasPrefix(norm, "fe80:") || strings.HasPrefix(norm, "fc00:") || strings.HasPrefix(norm, "fd")
 }
 
 func Apply0x20Encoding(originalQuery []byte) ([]byte, []string) {
@@ -418,8 +374,8 @@ func ParseResolvedIpv4s(resp []byte) []string {
 
 	f := NewDnsWireFormat(resp)
 	f.Offset = 4
-	qd := f.readUint16()
-	an := f.readUint16()
+	qd := f.ReadUint16()
+	an := f.ReadUint16()
 	f.Offset += 4
 
 	for i := 0; i < int(qd); i++ {
@@ -429,9 +385,9 @@ func ParseResolvedIpv4s(resp []byte) []string {
 
 	for i := 0; i < int(an); i++ {
 		f.ReadDomainName()
-		qtype := f.readUint16()
+		qtype := f.ReadUint16()
 		f.Offset += 6
-		rdlen := f.readUint16()
+		rdlen := f.ReadUint16()
 		if qtype == config.DnsTypeA && rdlen == 4 {
 			if f.Offset+4 <= len(resp) {
 				ip := fmt.Sprintf("%d.%d.%d.%d", resp[f.Offset], resp[f.Offset+1], resp[f.Offset+2], resp[f.Offset+3])
@@ -448,16 +404,6 @@ func ParseResolvedIpv4s(resp []byte) []string {
 	}
 
 	return ips
-}
-
-func (dw *DnsWireFormat) readUint16() uint16 {
-	if dw.Offset+2 > len(dw.Buf) {
-		dw.Offset = len(dw.Buf)
-		return 0
-	}
-	val := binary.BigEndian.Uint16(dw.Buf[dw.Offset:])
-	dw.Offset += 2
-	return val
 }
 
 func (h *DnsHandler) resolveQueryAsync(query []byte, clientIp string) ([]byte, error) {
@@ -481,7 +427,7 @@ func (h *DnsHandler) resolveQueryAsync(query []byte, clientIp string) ([]byte, e
 	encoded, expectedNames := Apply0x20Encoding(query)
 	dnssecQuery := AppendEdns0DoBit(encoded)
 
-	rAddr, err := net.ResolveUDPAddr("udp", fallback+":53")
+	rAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(fallback, "53"))
 	if err != nil {
 		return h.server.GenerateErrorResponse(query, config.DnsRcodeServFail), nil
 	}
@@ -530,7 +476,7 @@ func (h *DnsHandler) resolveQueryAsync(query []byte, clientIp string) ([]byte, e
 	ips := ParseResolvedIpv4s(msg)
 	var blockedIp string
 	for _, ip := range ips {
-		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" {
+		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" || firewall.Engine.EvaluateOutbound(ip, fw) == "DENY" {
 			blockedIp = ip
 			break
 		}
@@ -556,7 +502,11 @@ func (h *DnsHandler) resolveQueryAsync(query []byte, clientIp string) ([]byte, e
 	}
 
 	rcode := int(binary.BigEndian.Uint16(msg[2:4]) & 0xf)
-	audit.Logger.DNS(clientIp, logQuestions, rcode, false, ParseResolvedIpv4s(msg), isLocal)
+	audit.Logger.DNS(clientIp, logQuestions, rcode, false, ips, isLocal)
+	if h.server != nil && h.server.cache != nil && len(questions) > 0 {
+		cacheKey := h.server.cache.GenerateCacheKey(questions)
+		h.server.cache.Put(cacheKey, msg)
+	}
 	return msg, nil
 }
 
@@ -581,7 +531,7 @@ func (h *DnsHandler) handleDohRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if len(dnsParam) > 512 {
+		if len(dnsParam) > 8192 {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -656,6 +606,11 @@ func (h *DnsHandler) udpReadLoop() {
 }
 
 func (h *DnsHandler) handleUdpMessage(data []byte, raddr *net.UDPAddr) {
+	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("DNS handleUdpMessage panic recovered: %v", r))
+		}
+	}()
 	resp := h.server.Resolve(data, raddr.IP.String())
 	if resp != nil {
 		if len(resp) > 0 {
@@ -670,7 +625,9 @@ func (h *DnsHandler) handleUdpMessage(data []byte, raddr *net.UDPAddr) {
 			h.forwardUdpQuery(data, raddr)
 		} else {
 			nx := h.server.GenerateErrorResponse(data, config.DnsRcodeNxDomain)
-			_, _ = h.udpListener.WriteToUDP(nx, raddr)
+			if nx != nil {
+				_, _ = h.udpListener.WriteToUDP(nx, raddr)
+			}
 		}
 	}
 }
@@ -687,14 +644,11 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 
 	clientIp := raddr.IP.String()
 
-	if !h.isPrivateIp(clientIp) {
+	if !config.IsPrivateOrLoopbackIP(clientIp) {
 		allowed := false
 		if fw != nil {
-			for _, ip := range fw.AllowlistIps {
-				if ip == clientIp {
-					allowed = true
-					break
-				}
+			if firewall.Engine.EvaluateIp(clientIp, fw) == "ALLOW" {
+				allowed = true
 			}
 		}
 		if !allowed {
@@ -710,7 +664,7 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 		return
 	}
 
-	if len(data) < 2 {
+	if len(data) < 12 {
 		h.udpForwardsMu.Unlock()
 		return
 	}
@@ -733,7 +687,7 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 	binary.BigEndian.PutUint16(encoded[0:2], ephemeralID)
 	dnssecQuery := AppendEdns0DoBit(encoded)
 
-	tAddress, err := net.ResolveUDPAddr("udp", fallback+":53")
+	tAddress, err := net.ResolveUDPAddr("udp", net.JoinHostPort(fallback, "53"))
 	if err != nil {
 		h.udpForwardsMu.Unlock()
 		return
@@ -749,7 +703,9 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 
 		if exists {
 			ref := h.server.GenerateErrorResponse(data, config.DnsRcodeServFail)
-			_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+			if ref != nil {
+				_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+			}
 		}
 	})
 
@@ -763,21 +719,40 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 	h.udpForwardsMu.Unlock()
 
 	go func() {
+		handleFail := func() {
+			h.udpForwardsMu.Lock()
+			pending, exists := h.pendingUdpQueries[ephemeralID]
+			if exists {
+				delete(h.pendingUdpQueries, ephemeralID)
+				pending.Timeout.Stop()
+			}
+			h.udpForwardsMu.Unlock()
+			if exists {
+				ref := h.server.GenerateErrorResponse(data, config.DnsRcodeServFail)
+				if ref != nil {
+					_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+				}
+			}
+		}
+
 		dialer := net.Dialer{Timeout: 2 * time.Second}
 		conn, err := dialer.Dial("udp", tAddress.String())
 		if err != nil {
+			handleFail()
 			return
 		}
 		defer conn.Close()
 
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 		if _, err := conn.Write(dnssecQuery); err != nil {
+			handleFail()
 			return
 		}
 
 		respBuf := make([]byte, 4096)
 		n, err := conn.Read(respBuf)
 		if err != nil {
+			handleFail()
 			return
 		}
 
@@ -788,7 +763,7 @@ func (h *DnsHandler) forwardUdpQuery(data []byte, raddr *net.UDPAddr) {
 }
 
 func (h *DnsHandler) handleUdpUpstreamResponse(msg []byte) {
-	if len(msg) < 2 {
+	if len(msg) < 12 {
 		return
 	}
 	ephemeralID := binary.BigEndian.Uint16(msg[0:2])
@@ -812,6 +787,10 @@ func (h *DnsHandler) handleUdpUpstreamResponse(msg []byte) {
 
 	if !VerifyDnssecResponse(msg, pending.ExpectedNames, fw) {
 		audit.Logger.Error("Dropped upstream UDP response: DNSSEC signature validation failed")
+		ref := h.server.GenerateErrorResponse(pending.OriginalQuery, config.DnsRcodeServFail)
+		if ref != nil {
+			_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+		}
 		return
 	}
 
@@ -828,6 +807,10 @@ func (h *DnsHandler) handleUdpUpstreamResponse(msg []byte) {
 
 	if !valid0x20 {
 		audit.Logger.Error("Dropped upstream UDP response: 0x20 bit encoding mismatch (Spoofing Mitigation)")
+		ref := h.server.GenerateErrorResponse(pending.OriginalQuery, config.DnsRcodeServFail)
+		if ref != nil {
+			_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+		}
 		return
 	}
 
@@ -838,7 +821,7 @@ func (h *DnsHandler) handleUdpUpstreamResponse(msg []byte) {
 	ips := ParseResolvedIpv4s(restoredMsg)
 	var blockedIp string
 	for _, ip := range ips {
-		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" {
+		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" || firewall.Engine.EvaluateOutbound(ip, fw) == "DENY" {
 			blockedIp = ip
 			break
 		}
@@ -862,17 +845,26 @@ func (h *DnsHandler) handleUdpUpstreamResponse(msg []byte) {
 	if blockedIp != "" {
 		audit.Logger.Firewall(clientIp, blockedIp, "DENY", "Upstream target IP blocked")
 		audit.Logger.DNS(clientIp, logQuestions, config.DnsRcodeRefused, false, nil, isLocal)
-		ref := h.server.GenerateErrorResponse(restoredMsg, config.DnsRcodeRefused)
-		_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+		ref := h.server.GenerateErrorResponse(pending.OriginalQuery, config.DnsRcodeRefused)
+		if ref != nil {
+			_, _ = h.udpListener.WriteToUDP(ref, pending.RemoteAddr)
+		}
 	} else {
 		rcode := int(binary.BigEndian.Uint16(restoredMsg[2:4]) & 0xf)
-		audit.Logger.DNS(clientIp, logQuestions, rcode, false, ParseResolvedIpv4s(restoredMsg), isLocal)
+		audit.Logger.DNS(clientIp, logQuestions, rcode, false, ips, isLocal)
+		if h.server != nil && h.server.cache != nil && len(questions) > 0 {
+			cacheKey := h.server.cache.GenerateCacheKey(questions)
+			h.server.cache.Put(cacheKey, restoredMsg)
+		}
 		_, _ = h.udpListener.WriteToUDP(restoredMsg, pending.RemoteAddr)
 	}
 }
 
 func (h *DnsHandler) handleTcpConnection(conn net.Conn) {
 	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("DNS handleTcpConnection panic recovered: %v", r))
+		}
 		conn.Close()
 		h.mu.Lock()
 		delete(h.activeTcpConns, conn)
@@ -897,7 +889,7 @@ func (h *DnsHandler) handleTcpConnection(conn net.Conn) {
 		}
 
 		length := binary.BigEndian.Uint16(lengthBuf)
-		if length == 0 || length > MaxTcpBufferSize {
+		if length < 12 || length > MaxTcpBufferSize {
 			return
 		}
 
@@ -926,14 +918,17 @@ func (h *DnsHandler) handleTcpConnection(conn net.Conn) {
 
 			if fallback != "" {
 				h.forwardTcpQuery(query, conn, clientIp)
-				return
 			} else {
 				nx := h.server.GenerateErrorResponse(query, config.DnsRcodeNxDomain)
-				prefixed := make([]byte, 2+len(nx))
-				binary.BigEndian.PutUint16(prefixed[0:2], uint16(len(nx)))
-				copy(prefixed[2:], nx)
-				_, _ = conn.Write(prefixed)
-				return
+				if nx != nil {
+					prefixed := make([]byte, 2+len(nx))
+					binary.BigEndian.PutUint16(prefixed[0:2], uint16(len(nx)))
+					copy(prefixed[2:], nx)
+					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					if _, err := conn.Write(prefixed); err != nil {
+						return
+					}
+				}
 			}
 		}
 
@@ -954,7 +949,7 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 	encoded, expectedNames := Apply0x20Encoding(query)
 	dnssecQuery := AppendEdns0DoBit(encoded)
 
-	conn, err := net.DialTimeout("tcp", fallback+":53", 3*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(fallback, "53"), 3*time.Second)
 	if err != nil {
 		h.sendTcpError(clientConn, query, config.DnsRcodeServFail)
 		return
@@ -970,11 +965,11 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 		h.mu.Unlock()
 	}()
 
-	if h.idleTimeout > 0 {
-		_ = conn.SetDeadline(time.Now().Add(h.idleTimeout))
-	} else {
-		_ = conn.SetDeadline(time.Time{})
+	timeout := 5 * time.Second
+	if h.idleTimeout > 0 && h.idleTimeout < timeout {
+		timeout = h.idleTimeout
 	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	prefixedQuery := make([]byte, 2+len(dnssecQuery))
 	binary.BigEndian.PutUint16(prefixedQuery[0:2], uint16(len(dnssecQuery)))
@@ -992,6 +987,10 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 	}
 
 	length := binary.BigEndian.Uint16(lengthBuf)
+	if length < 12 || length > MaxTcpBufferSize {
+		h.sendTcpError(clientConn, query, config.DnsRcodeServFail)
+		return
+	}
 	resp := make([]byte, length)
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		h.sendTcpError(clientConn, query, config.DnsRcodeServFail)
@@ -1024,7 +1023,7 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 	ips := ParseResolvedIpv4s(resp)
 	var blockedIp string
 	for _, ip := range ips {
-		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" {
+		if firewall.Engine.EvaluateIp(ip, fw) == "DENY" || firewall.Engine.EvaluateOutbound(ip, fw) == "DENY" {
 			blockedIp = ip
 			break
 		}
@@ -1051,23 +1050,33 @@ func (h *DnsHandler) forwardTcpQuery(query []byte, clientConn net.Conn, clientIp
 	}
 
 	rcode := int(binary.BigEndian.Uint16(resp[2:4]) & 0xf)
-	audit.Logger.DNS(clientIp, logQuestions, rcode, false, ParseResolvedIpv4s(resp), isLocal)
+	audit.Logger.DNS(clientIp, logQuestions, rcode, false, ips, isLocal)
 
 	origID := binary.BigEndian.Uint16(query[0:2])
 	binary.BigEndian.PutUint16(resp[0:2], origID)
+
+	if h.server != nil && h.server.cache != nil && len(questions) > 0 {
+		cacheKey := h.server.cache.GenerateCacheKey(questions)
+		h.server.cache.Put(cacheKey, resp)
+	}
 
 	prefixedResp := make([]byte, 2+len(resp))
 	binary.BigEndian.PutUint16(prefixedResp[0:2], uint16(len(resp)))
 	copy(prefixedResp[2:], resp)
 
+	_ = clientConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, _ = clientConn.Write(prefixedResp)
 }
 
 func (h *DnsHandler) sendTcpError(conn net.Conn, query []byte, rcode int) {
 	nx := h.server.GenerateErrorResponse(query, rcode)
+	if nx == nil {
+		return
+	}
 	prefixed := make([]byte, 2+len(nx))
 	binary.BigEndian.PutUint16(prefixed[0:2], uint16(len(nx)))
 	copy(prefixed[2:], nx)
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, _ = conn.Write(prefixed)
 }
 

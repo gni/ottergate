@@ -70,8 +70,14 @@ func (l *AuditLogger) Sanitize(input string) string {
 	for _, r := range input {
 		if r == '\r' || r == '\n' || r == '\t' {
 			sb.WriteRune(' ')
-		} else if r < 32 || r > 126 {
+		} else if r < 32 || r == 127 {
 			sb.WriteString(fmt.Sprintf("\\x%02x", r))
+		} else if r > 126 {
+			if r <= 255 {
+				sb.WriteString(fmt.Sprintf("\\x%02x", r))
+			} else {
+				sb.WriteString(fmt.Sprintf("\\u%04x", r))
+			}
 		} else {
 			sb.WriteRune(r)
 		}
@@ -132,6 +138,35 @@ func (l *AuditLogger) DNS(ip string, questions []struct {
 		atomic.AddUint64(&l.dnsBlocked, uint64(len(questions)))
 	}
 
+	logType := "dns"
+	if isLocalDns {
+		logType = "localdns"
+	}
+
+	evStatus := "allow"
+	if rcode == 5 || rcode == 3 {
+		evStatus = "deny"
+	}
+	prefix := ""
+	if cached {
+		prefix = "cached "
+	}
+	sanitizedIp := l.Sanitize(ip)
+	resolvedSuffix := ""
+	if len(resolvedIps) > 0 {
+		resolvedSuffix = " [" + strings.Join(resolvedIps, ", ") + "]"
+	}
+	for _, q := range questions {
+		GlobalBuffer.Add(LogEvent{
+			Timestamp: time.Now(),
+			Type:      logType,
+			ClientIP:  sanitizedIp,
+			Details:   fmt.Sprintf("Requested %s%s record%s", prefix, strings.ToUpper(q.Type), resolvedSuffix),
+			Status:    evStatus,
+			Target:    l.Sanitize(q.Name),
+		})
+	}
+
 	if l.isTestEnv {
 		return
 	}
@@ -140,11 +175,6 @@ func (l *AuditLogger) DNS(ip string, questions []struct {
 	useJson := l.useJson
 	output := l.output
 	l.mu.RUnlock()
-
-	logType := "dns"
-	if isLocalDns {
-		logType = "localdns"
-	}
 
 	if useJson {
 		logs := make([]dnsQuestionLog, len(questions))
@@ -172,17 +202,8 @@ func (l *AuditLogger) DNS(ip string, questions []struct {
 			3: "domain not found",
 			5: "refused by firewall",
 		}
-		prefix := ""
-		if cached {
-			prefix = "cached "
-		}
 		clock := l.getHumanTime()
-		sanitizedIp := l.Sanitize(ip)
 		formattedIp := l.Sanitize(l.formatIP(ip))
-		resolvedSuffix := ""
-		if len(resolvedIps) > 0 {
-			resolvedSuffix = " [" + strings.Join(resolvedIps, ", ") + "]"
-		}
 		for _, q := range questions {
 			status, ok := codeMap[rcode]
 			if !ok {
@@ -204,19 +225,6 @@ func (l *AuditLogger) DNS(ip string, questions []struct {
 
 			fmt.Fprintf(output, "[%s] [%s] %s requested %s%s record for %s -> %s%s\n",
 				clock, cLogType, formattedIp, prefix, strings.ToUpper(q.Type), l.Sanitize(q.Name), cStatus, resolvedSuffix)
-
-			evStatus := "allow"
-			if rcode == 5 || rcode == 3 {
-				evStatus = "deny"
-			}
-			GlobalBuffer.Add(LogEvent{
-				Timestamp: time.Now(),
-				Type:      logType,
-				ClientIP:  sanitizedIp,
-				Details:   fmt.Sprintf("Requested %s%s record%s", prefix, strings.ToUpper(q.Type), resolvedSuffix),
-				Status:    evStatus,
-				Target:    l.Sanitize(q.Name),
-			})
 		}
 	}
 }
@@ -236,6 +244,19 @@ func (l *AuditLogger) Firewall(ip string, target string, action string, detail s
 	if action == "DENY" {
 		atomic.AddUint64(&l.firewallDrops, 1)
 	}
+
+	evStatus := "allow"
+	if action == "DENY" {
+		evStatus = "deny"
+	}
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "firewall",
+		ClientIP:  l.Sanitize(ip),
+		Details:   l.Sanitize(detail),
+		Status:    evStatus,
+		Target:    l.Sanitize(target),
+	})
 
 	if l.isTestEnv {
 		return
@@ -275,19 +296,6 @@ func (l *AuditLogger) Firewall(ip string, target string, action string, detail s
 		cComp := "\033[33mfirewall\033[0m" // Yellow
 		fmt.Fprintf(output, "[%s] [%s] connection from %s targeting %s was %s%s\n",
 			l.getHumanTime(), cComp, l.Sanitize(l.formatIP(ip)), l.Sanitize(target), cStatus, extra)
-
-		evStatus := "allow"
-		if action == "DENY" {
-			evStatus = "deny"
-		}
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "firewall",
-			ClientIP:  l.Sanitize(ip),
-			Details:   l.Sanitize(detail),
-			Status:    evStatus,
-			Target:    l.Sanitize(target),
-		})
 	}
 }
 
@@ -309,6 +317,58 @@ func (l *AuditLogger) HTTP(ip string, method string, host string, path string, s
 	if status == 403 || status == 413 || status == 429 {
 		atomic.AddUint64(&l.httpBlocked, 1)
 	}
+
+	evStatus := "allow"
+	if status >= 400 {
+		evStatus = "deny"
+	}
+	routeInfo := "processed natively"
+	if target != "" {
+		sanTarget := l.Sanitize(target)
+		if strings.HasPrefix(sanTarget, "Tunneled") || strings.HasPrefix(sanTarget, "Blocked") {
+			routeInfo = sanTarget
+		} else {
+			routeInfo = "forwarded to " + sanTarget
+		}
+	}
+	sanHost := l.Sanitize(host)
+	sanPath := l.Sanitize(path)
+	targetUri := sanHost
+	if sanPath != "" {
+		if strings.HasPrefix(sanPath, "/") || strings.HasPrefix(sanPath, ":") {
+			targetUri += sanPath
+		} else if targetUri != "" {
+			targetUri += " " + sanPath
+		} else {
+			targetUri = sanPath
+		}
+	}
+
+	var detailsStr string
+	if method == "TLS-SNI" {
+		if targetUri != "" {
+			detailsStr = fmt.Sprintf("TLS-SNI %s status %d", targetUri, status)
+		} else {
+			detailsStr = fmt.Sprintf("TLS-SNI status %d", status)
+		}
+	} else {
+		if targetUri != "" {
+			detailsStr = fmt.Sprintf("%s %s status %d", l.Sanitize(method), targetUri, status)
+		} else {
+			detailsStr = fmt.Sprintf("%s status %d", l.Sanitize(method), status)
+		}
+	}
+	if routeInfo != "" {
+		detailsStr = fmt.Sprintf("%s | %s", detailsStr, routeInfo)
+	}
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "http",
+		ClientIP:  l.Sanitize(ip),
+		Details:   detailsStr,
+		Status:    evStatus,
+		Target:    l.Sanitize(host),
+	})
 
 	if l.isTestEnv {
 		return
@@ -339,15 +399,6 @@ func (l *AuditLogger) HTTP(ip string, method string, host string, path string, s
 		data, _ := json.Marshal(payload)
 		fmt.Fprintln(output, string(data))
 	} else {
-		routeInfo := "processed natively"
-		if target != "" {
-			sanTarget := l.Sanitize(target)
-			if strings.HasPrefix(sanTarget, "Tunneled") || strings.HasPrefix(sanTarget, "Blocked") {
-				routeInfo = sanTarget
-			} else {
-				routeInfo = "forwarded to " + sanTarget
-			}
-		}
 		cComp := "\033[35mhttp\033[0m" // Magenta
 		cStatus := fmt.Sprintf("%d", status)
 		if status >= 400 {
@@ -355,28 +406,12 @@ func (l *AuditLogger) HTTP(ip string, method string, host string, path string, s
 		} else {
 			cStatus = "\033[32m" + cStatus + "\033[0m" // Green
 		}
-		fmt.Fprintf(output, "[%s] [%s] %s | %s %s%s status %s | %s\n",
-			l.getHumanTime(), cComp, l.Sanitize(l.formatIP(ip)), l.Sanitize(method), l.Sanitize(host), l.Sanitize(path), cStatus, routeInfo)
-
-		evStatus := "allow"
-		if status >= 400 {
-			evStatus = "deny"
+		targetDisplay := ""
+		if targetUri != "" {
+			targetDisplay = " " + targetUri
 		}
-		detailsStr := fmt.Sprintf("%s %s%s status %d", l.Sanitize(method), l.Sanitize(host), l.Sanitize(path), status)
-		if method == "TLS-SNI" {
-			detailsStr = fmt.Sprintf("TLS-SNI %s%s status %d", l.Sanitize(host), l.Sanitize(path), status)
-		}
-		if routeInfo != "" {
-			detailsStr = fmt.Sprintf("%s | %s", detailsStr, routeInfo)
-		}
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "http",
-			ClientIP:  l.Sanitize(ip),
-			Details:   detailsStr,
-			Status:    evStatus,
-			Target:    l.Sanitize(host),
-		})
+		fmt.Fprintf(output, "[%s] [%s] %s | %s%s status %s | %s\n",
+			l.getHumanTime(), cComp, l.Sanitize(l.formatIP(ip)), l.Sanitize(method), targetDisplay, cStatus, routeInfo)
 	}
 }
 
@@ -389,6 +424,16 @@ type systemLogPayload struct {
 
 func (l *AuditLogger) System(msg string) {
 	atomic.AddUint64(&l.systemEvents, 1)
+
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "system",
+		ClientIP:  "localhost",
+		Details:   l.Sanitize(msg),
+		Status:    "info",
+		Target:    "system",
+	})
+
 	if l.isTestEnv {
 		return
 	}
@@ -410,19 +455,21 @@ func (l *AuditLogger) System(msg string) {
 	} else {
 		cComp := "\033[1;37msystem\033[0m" // Bold White
 		fmt.Fprintf(output, "[%s] [%s] %s\n", l.getHumanTime(), cComp, l.Sanitize(msg))
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "system",
-			ClientIP:  "localhost",
-			Details:   l.Sanitize(msg),
-			Status:    "info",
-			Target:    "system",
-		})
 	}
 }
 
 func (l *AuditLogger) Error(msg string) {
 	atomic.AddUint64(&l.errors, 1)
+
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "error",
+		ClientIP:  "localhost",
+		Details:   l.Sanitize(msg),
+		Status:    "error",
+		Target:    "error",
+	})
+
 	if l.isTestEnv {
 		return
 	}
@@ -444,14 +491,6 @@ func (l *AuditLogger) Error(msg string) {
 	} else {
 		cComp := "\033[1;31merror\033[0m" // Bold Red
 		fmt.Fprintf(errOutput, "[%s] [%s] %s\n", l.getHumanTime(), cComp, l.Sanitize(msg))
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "error",
-			ClientIP:  "localhost",
-			Details:   l.Sanitize(msg),
-			Status:    "error",
-			Target:    "error",
-		})
 	}
 }
 
@@ -466,7 +505,19 @@ type commandLogPayload struct {
 
 func (l *AuditLogger) Command(ip string, command string) {
 	atomic.AddUint64(&l.systemEvents, 1)
-	if l.isTestEnv { return }
+
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "command",
+		ClientIP:  l.Sanitize(ip),
+		Details:   l.Sanitize(command),
+		Status:    "info",
+		Target:    "execve",
+	})
+
+	if l.isTestEnv {
+		return
+	}
 
 	l.mu.RLock()
 	useJson := l.useJson
@@ -487,21 +538,24 @@ func (l *AuditLogger) Command(ip string, command string) {
 	} else {
 		cComp := "\033[34mexecve\033[0m" // Blue
 		fmt.Fprintf(output, "[%s] [%s] %s executed: %s\n", l.getHumanTime(), cComp, l.Sanitize(l.formatIP(ip)), l.Sanitize(command))
-		
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "command",
-			ClientIP:  l.Sanitize(ip),
-			Details:   l.Sanitize(command),
-			Status:    "info",
-			Target:    "execve",
-		})
 	}
 }
 
 func (l *AuditLogger) ContainerOutput(ip string, log string) {
 	atomic.AddUint64(&l.systemEvents, 1)
-	if l.isTestEnv { return }
+
+	GlobalBuffer.Add(LogEvent{
+		Timestamp: time.Now(),
+		Type:      "command",
+		ClientIP:  l.Sanitize(ip),
+		Details:   l.Sanitize(log),
+		Status:    "info",
+		Target:    "output",
+	})
+
+	if l.isTestEnv {
+		return
+	}
 
 	l.mu.RLock()
 	useJson := l.useJson
@@ -522,14 +576,5 @@ func (l *AuditLogger) ContainerOutput(ip string, log string) {
 	} else {
 		cComp := "\033[36mstdout\033[0m" // Cyan
 		fmt.Fprintf(output, "[%s] [%s] %s | %s\n", l.getHumanTime(), cComp, l.Sanitize(l.formatIP(ip)), l.Sanitize(log))
-		
-		GlobalBuffer.Add(LogEvent{
-			Timestamp: time.Now(),
-			Type:      "command",
-			ClientIP:  l.Sanitize(ip),
-			Details:   l.Sanitize(log),
-			Status:    "info",
-			Target:    "output",
-		})
 	}
 }

@@ -9,6 +9,13 @@ RESET='\033[0m'
 
 CONTAINER="ottergate-sandbox-client"
 
+RED='\033[0;31m'
+
+if [ "$(docker inspect -f '{{.State.Running}}' "${CONTAINER}" 2>/dev/null)" != "true" ]; then
+    echo -e "${RED}[FAIL] Sandbox container '${CONTAINER}' is not active.${RESET}"
+    exit 1
+fi
+
 echo -e "${BLUE}${BOLD}====================================================${RESET}"
 echo -e "${BLUE}${BOLD}        gVisor Secure Sandbox Feature Audit         ${RESET}"
 echo -e "${BLUE}${BOLD}====================================================${RESET}"

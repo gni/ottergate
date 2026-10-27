@@ -1,0 +1,35 @@
+{
+  "name": "sandbox-client-beta",
+  "ip": "172.20.0.101",
+  "headers": {
+    "X-Client-Id": "v1:d7eeb686c8ca8bc7f29c3ca2:c0e2b56e6b1c2d46ceeee2c797418669:23dd012cd45a0e80c6a6d948f4f05776eb9ca5",
+    "X-Client-Role": "v1:b333278e5d46135e9dc18cf9:2878f773d705831b1faf52ba92b50955:94202f25c95affb54e6de7545603727e"
+  },
+  "firewall": {
+    "defaultPolicy": "",
+    "allowlist_domains": [
+      "beta-service.loop"
+    ],
+    "blocklist_ips": [
+      "172.21.0.201"
+    ]
+  },
+  "hosts": {
+    "beta-service.loop": {
+      "records": [
+        {
+          "type": "A",
+          "address": "172.20.0.53"
+        }
+      ],
+      "http_proxy": {
+        "enabled": true,
+        "upstream": "http://172.21.0.100:1236",
+        "headers": {
+          "X-Tenant-Route": "v1:9baa7330fd041568ccfd0d59:d54c4c11d96715e906b5d495f022777e:7cf39cbf46998d3ee16c1f931361b4d5c6914a"
+        },
+        "forwardRequestBody": false
+      }
+    }
+  }
+}

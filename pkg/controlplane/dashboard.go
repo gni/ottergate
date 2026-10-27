@@ -676,6 +676,115 @@ const DashboardHTML = `<!DOCTYPE html>
             background-color: var(--border-color);
         }
 
+        .btn-danger {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: var(--radius);
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid var(--destructive);
+            background-color: transparent;
+            color: var(--destructive);
+            height: 1.8rem;
+            padding: 0 10px;
+            user-select: none;
+            transition: all 0.1s ease;
+        }
+
+        .btn-danger:hover {
+            background-color: var(--destructive);
+            color: #ffffff;
+        }
+
+        .cfg-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+        }
+
+        .cfg-field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .cfg-field label {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-muted);
+            text-transform: lowercase;
+            font-family: var(--font-mono);
+        }
+
+        .chips-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding: 8px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius);
+            min-height: 42px;
+            align-items: center;
+        }
+
+        .chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 8px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 4px;
+            font-size: 11px;
+            font-family: var(--font-mono);
+            color: var(--text-main);
+        }
+
+        .chip-del {
+            cursor: pointer;
+            color: var(--destructive);
+            font-weight: bold;
+            font-size: 12px;
+            line-height: 1;
+        }
+
+        .chip-del:hover {
+            color: var(--destructive-hover);
+        }
+
+        .host-card {
+            border: 1px solid var(--border-color);
+            background: var(--bg-card);
+            border-radius: var(--radius);
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            margin-bottom: 16px;
+        }
+
+        .host-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 10px;
+        }
+
+        .url-rule-card {
+            border: 1px dashed var(--border-color);
+            background: var(--bg-base);
+            border-radius: var(--radius);
+            padding: 12px;
+            margin-top: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
         /* Core diagnostics dashboard layout */
         .core-layout {
             display: none;
@@ -883,7 +992,7 @@ const DashboardHTML = `<!DOCTYPE html>
         <main class="workspace">
             <header class="workspace-header">
                 <div class="header-title">
-                    <h2>boundary security audit</h2>
+                    <h2>security audit</h2>
                     <p>Kernel isolation monitoring and transparent DNS/Firewall proxy telemetry</p>
                 </div>
                 <div class="tab-selectors">
@@ -892,6 +1001,21 @@ const DashboardHTML = `<!DOCTYPE html>
                     <button class="btn-ghost" id="tabCoreBtn" onclick="switchTab('core')">control plane core</button>
                 </div>
             </header>
+
+            <div id="clientIsolationBanner" style="display: none; padding: 10px 18px; margin: 0 24px 16px 24px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: var(--radius); align-items: center; justify-content: space-between;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span style="font-size: 16px;">🛡️</span>
+                    <div>
+                        <strong style="color: #10b981; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase;">CLIENT ISOLATION ACTIVE:</strong>
+                        <span id="isolatedClientTitle" style="font-family: var(--font-mono); font-size: 12px; color: var(--text-main); margin-left: 6px;">client-name</span>
+                        <span id="isolatedClientIp" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); margin-left: 8px;">[ip]</span>
+                    </div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 10px; background: #10b981; color: white; padding: 2px 8px; border-radius: 4px; font-weight: 700; letter-spacing: 0.05em;">ZERO LATERAL MOVEMENT</span>
+                    <button class="btn-ghost" onclick="selectClient('all')" style="font-size: 11px; padding: 2px 8px; height: 24px;">exit isolation</button>
+                </div>
+            </div>
 
             <section class="stats-grid" id="statsGrid">
                 <div class="stat-block">
@@ -940,20 +1064,234 @@ const DashboardHTML = `<!DOCTYPE html>
             </div>
 
             <div class="config-layout" id="configLayout" style="padding: 24px; display: none;">
-                <div class="config-section" style="flex: 1; display: flex; flex-direction: column; height: 100%;">
-                    <h3 class="config-section-title">Infrastructure Configuration</h3>
-                    <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px; text-transform: lowercase;">edit the active server configuration directly in raw JSON format. validation and component hot-reloads execute automatically.</p>
-                    <textarea id="cfgRawJsonTextarea" style="font-family: var(--font-mono); font-size: 12px; flex: 1; min-height: 480px; resize: vertical; width: 100%; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 16px; background: var(--bg-base); color: var(--text-main); line-height: 1.6;" spellcheck="false"></textarea>
-                    
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px;">
-                        <div style="display: flex; gap: 12px;">
-                            <button class="btn-primary" onclick="persistConfiguration()" style="text-transform: lowercase;">persist configuration</button>
-                            <button class="btn-secondary" onclick="resetRawJsonConfig()" style="text-transform: lowercase;">reset / reload</button>
-                        </div>
-                        <span style="font-size: 11px; color: var(--text-muted); text-transform: lowercase; font-style: italic;">
-                            note: committing reloads daemon components atomically via cryptographically checked PoW nonce.
-                        </span>
+                <!-- Toolbar: View Switcher, Client Scope, Autosave Controls & Save Buttons -->
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; background: var(--bg-card); padding: 12px 16px; border: 1px solid var(--border-color); border-radius: var(--radius);">
+                    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                        <button class="btn-ghost active" id="btnCfgModeVisual" onclick="setCfgViewMode('visual')">visual editor</button>
+                        <button class="btn-ghost" id="btnCfgModeRaw" onclick="setCfgViewMode('raw')">raw json</button>
+                        <div style="height: 18px; width: 1px; background: var(--border-color); margin: 0 4px;"></div>
+                        <span style="font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); text-transform: lowercase;">profile scope:</span>
+                        <select id="cfgProfileScope" class="input-field" style="height: 28px; font-size: 11px; font-family: var(--font-mono); min-width: 220px;" onchange="switchConfigProfileScope(this.value)">
+                            <option value="__global__">🌐 Global Gateway (Base Config)</option>
+                        </select>
+                        <button type="button" class="btn-secondary" onclick="promptAddClientProfile()" style="height: 28px; font-size: 11px; padding: 0 8px;">+ client</button>
                     </div>
+                    <div style="display: flex; gap: 14px; align-items: center;">
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-main); cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="chkAutosave" checked onchange="toggleAutosave(this.checked)">
+                            <span>autosave</span>
+                        </label>
+                        <span id="autosaveStatusBadge" style="font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 4px; background: var(--bg-muted); border: 1px solid var(--border-color); color: #10b981; font-weight: 500;">✓ synced</span>
+                        <button class="btn-primary" onclick="persistConfiguration(false)" style="text-transform: lowercase;">persist configuration</button>
+                        <button class="btn-secondary" onclick="resetRawJsonConfig()" style="text-transform: lowercase;">reload</button>
+                    </div>
+                </div>
+
+                <!-- Visual Mode Container -->
+                <div id="cfgVisualView" style="display: flex; flex-direction: column; gap: 20px;">
+                    <!-- Client Profile Header (Active when client scope is selected) -->
+                    <div id="clientProfileBanner" style="display: none; flex-direction: column; gap: 14px; background: var(--bg-card); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: var(--radius); padding: 16px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px;">
+                            <div style="display: flex; align-items: center; gap: 10px;">
+                                <span style="font-size: 20px;">👤</span>
+                                <div>
+                                    <div style="display: flex; align-items: center; gap: 8px;">
+                                        <strong style="color: #10b981; font-size: 12px; font-family: var(--font-mono); text-transform: uppercase;">Client Profile Override</strong>
+                                        <span id="cp_fileBadge" style="font-family: var(--font-mono); font-size: 11px; background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.3);">clientname-172200101.json</span>
+                                    </div>
+                                    <p style="font-size: 11px; color: var(--text-muted); margin: 2px 0 0 0;">Overrides base configuration. Elements different from base configs are saved to this file automatically.</p>
+                                </div>
+                            </div>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="button" class="btn-danger" onclick="deleteCurrentClientProfile()" style="height: 28px; font-size: 11px;">delete profile</button>
+                            </div>
+                        </div>
+
+                        <div class="cfg-grid-3">
+                            <div class="cfg-field">
+                                <label for="cp_clientName">Client Name</label>
+                                <input type="text" class="input-field" id="cp_clientName" placeholder="clientname" oninput="onClientIdentityChanged()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="cp_clientIp">Client IP / Subnet CIDR</label>
+                                <input type="text" class="input-field" id="cp_clientIp" placeholder="172.20.0.101" oninput="onClientIdentityChanged()">
+                            </div>
+                            <div class="cfg-field">
+                                <label>Target Filename (Auto-generated)</label>
+                                <div id="cp_autoFilenameText" style="height: 32px; display: flex; align-items: center; padding: 0 10px; background: var(--bg-base); border: 1px solid var(--border-color); border-radius: var(--radius); font-family: var(--font-mono); font-size: 11px; color: var(--text-main);">clientname-172200101.json</div>
+                            </div>
+                        </div>
+
+                        <!-- Client-Level Header Injections -->
+                        <div style="margin-top: 6px;">
+                            <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); font-family: var(--font-mono); text-transform: lowercase; display: block; margin-bottom: 6px;">client-level request headers (injected into all outbound proxy traffic):</label>
+                            <div id="cp_clientHeadersContainer" class="chips-container" style="min-height: 38px;"></div>
+                            <div style="display: flex; gap: 6px; margin-top: 6px;">
+                                <input type="text" class="input-field" id="cp_new_hdr_key" placeholder="Header-Name (e.g. X-Client-Id)" style="flex: 1;">
+                                <input type="text" class="input-field" id="cp_new_hdr_val" placeholder="Header Value" style="flex: 1;">
+                                <button type="button" class="btn-secondary" onclick="addClientHeader()">+ add header</button>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- 1. Global Ports & Proxies -->
+                    <div class="config-section">
+                        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 6px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                            <h3 class="config-section-title" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0;">Network Listeners & Upstream Proxies</h3>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span style="font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); text-transform: lowercase;">ipv6 routing:</span>
+                                <button type="button" id="vf_enableIpv6Btn" class="btn-secondary" style="height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font-family: var(--font-mono); font-size: 11px; cursor: pointer;" onclick="toggleIpv6Setting()" aria-pressed="true" title="Toggle IPv6 network resolution and proxying">
+                                    <span id="vf_enableIpv6Dot" style="width: 7px; height: 7px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
+                                    <span id="vf_enableIpv6Text" style="color: #10b981; font-weight: 600;">enabled</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="cfg-grid-3">
+                            <div class="cfg-field">
+                                <label for="vf_port">DNS Port (UDP/TCP)</label>
+                                <input type="number" class="input-field" id="vf_port" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_fallbackDns">Fallback DNS (IPv4)</label>
+                                <input type="text" class="input-field" id="vf_fallbackDns" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_httpPort">HTTP Port</label>
+                                <input type="number" class="input-field" id="vf_httpPort" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_httpsPort">HTTPS / SNI Port</label>
+                                <input type="number" class="input-field" id="vf_httpsPort" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_dotPort">DoT Port (DNS over TLS)</label>
+                                <input type="number" class="input-field" id="vf_dotPort" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_dohPort">DoH Port (DNS over HTTPS)</label>
+                                <input type="number" class="input-field" id="vf_dohPort" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_upstreamHttpProxy">Global Upstream HTTP Proxy</label>
+                                <input type="text" class="input-field" id="vf_upstreamHttpProxy" placeholder="http://proxy:8080" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_upstreamHttpsProxy">Global Upstream HTTPS Proxy</label>
+                                <input type="text" class="input-field" id="vf_upstreamHttpsProxy" placeholder="http://proxy:8080" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_upstreamNoProxy">No-Proxy Exclusions</label>
+                                <input type="text" class="input-field" id="vf_upstreamNoProxy" placeholder="localhost,127.0.0.1,.local" onchange="onVisualFieldChange()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2. Performance, Caching & Rate Limits -->
+                    <div class="config-section">
+                        <h3 class="config-section-title">Performance, Caching & Rate Limiting</h3>
+                        <div class="cfg-grid-3">
+                            <div class="cfg-field">
+                                <label for="vf_maxTcpConnections">Max TCP Connections</label>
+                                <input type="number" class="input-field" id="vf_maxTcpConnections" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_tcpIdleTimeoutMs">TCP Idle Timeout (ms, 0 = unlimited)</label>
+                                <input type="number" class="input-field" id="vf_tcpIdleTimeoutMs" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_rateLimitMaxRequests">Rate Limit Requests</label>
+                                <input type="number" class="input-field" id="vf_rateLimitMaxRequests" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_rateLimitWindowMs">Rate Limit Window (ms)</label>
+                                <input type="number" class="input-field" id="vf_rateLimitWindowMs" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_dnsCacheMaxSize">DNS Cache Max Records</label>
+                                <input type="number" class="input-field" id="vf_dnsCacheMaxSize" onchange="onVisualFieldChange()">
+                            </div>
+                            <div class="cfg-field">
+                                <label for="vf_dnsCacheTtlMs">DNS Cache TTL (ms)</label>
+                                <input type="number" class="input-field" id="vf_dnsCacheTtlMs" onchange="onVisualFieldChange()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 3. Firewall Rules -->
+                    <div class="config-section">
+                        <h3 class="config-section-title">Firewall & Egress Security Policies</h3>
+                        <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+                            <label style="font-size: 11px; font-weight: 600; color: var(--text-muted); font-family: var(--font-mono);">default egress policy:</label>
+                            <select id="vf_defaultPolicy" class="input-field" style="width: 180px;" onchange="onVisualFieldChange()">
+                                <option value="deny">deny (strict fail-closed)</option>
+                                <option value="allow">allow (permissive)</option>
+                            </select>
+                        </div>
+                        <div class="cfg-grid-3">
+                            <div class="cfg-field">
+                                <label>Allowlist Domains</label>
+                                <div id="vf_chips_allowlist_domains" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_allowlist_domains" placeholder="*.example.com" onkeydown="if(event.key==='Enter') addChipItem('allowlist_domains')">
+                                    <button class="btn-secondary" onclick="addChipItem('allowlist_domains')">+</button>
+                                </div>
+                            </div>
+                            <div class="cfg-field">
+                                <label>Blocklist Domains</label>
+                                <div id="vf_chips_blocklist_domains" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_blocklist_domains" placeholder="malicious.com" onkeydown="if(event.key==='Enter') addChipItem('blocklist_domains')">
+                                    <button class="btn-secondary" onclick="addChipItem('blocklist_domains')">+</button>
+                                </div>
+                            </div>
+                            <div class="cfg-field">
+                                <label>Allowlist IPs</label>
+                                <div id="vf_chips_allowlist_ips" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_allowlist_ips" placeholder="172.21.0.100" onkeydown="if(event.key==='Enter') addChipItem('allowlist_ips')">
+                                    <button class="btn-secondary" onclick="addChipItem('allowlist_ips')">+</button>
+                                </div>
+                            </div>
+                            <div class="cfg-field">
+                                <label>Blocklist IPs</label>
+                                <div id="vf_chips_blocklist_ips" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_blocklist_ips" placeholder="100.100.100.200" onkeydown="if(event.key==='Enter') addChipItem('blocklist_ips')">
+                                    <button class="btn-secondary" onclick="addChipItem('blocklist_ips')">+</button>
+                                </div>
+                            </div>
+                            <div class="cfg-field">
+                                <label>Allowlist CIDR Ranges</label>
+                                <div id="vf_chips_allowlist_ranges" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_allowlist_ranges" placeholder="0.0.0.0/0" onkeydown="if(event.key==='Enter') addChipItem('allowlist_ranges')">
+                                    <button class="btn-secondary" onclick="addChipItem('allowlist_ranges')">+</button>
+                                </div>
+                            </div>
+                            <div class="cfg-field">
+                                <label>Blocklist CIDR Ranges</label>
+                                <div id="vf_chips_blocklist_ranges" class="chips-container"></div>
+                                <div style="display: flex; gap: 6px; margin-top: 4px;">
+                                    <input type="text" class="input-field" id="input_add_blocklist_ranges" placeholder="10.0.0.0/8" onkeydown="if(event.key==='Enter') addChipItem('blocklist_ranges')">
+                                    <button class="btn-secondary" onclick="addChipItem('blocklist_ranges')">+</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4. Hosts, Proxies & URL Header Rules -->
+                    <div class="config-section">
+                        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 6px; margin-bottom: 12px;">
+                            <h3 class="config-section-title" style="border-bottom: none; margin-bottom: 0; padding-bottom: 0;">Configured Hosts, Proxy Routing & URL Rules</h3>
+                            <button class="btn-primary" onclick="addVisualHost()" style="text-transform: lowercase;">+ add host</button>
+                        </div>
+                        <div id="visualHostsContainer"></div>
+                    </div>
+                </div>
+
+                <!-- Raw JSON Mode Container -->
+                <div id="cfgRawView" style="display: none; flex-direction: column; flex: 1; height: 100%;">
+                    <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px; text-transform: lowercase;">edit the active server configuration directly in raw JSON format. validation and component hot-reloads execute automatically.</p>
+                    <textarea id="cfgRawJsonTextarea" style="font-family: var(--font-mono); font-size: 12px; flex: 1; min-height: 480px; resize: vertical; width: 100%; border: 1px solid var(--border-color); border-radius: var(--radius); padding: 16px; background: var(--bg-base); color: var(--text-main); line-height: 1.6;" spellcheck="false" oninput="onRawJsonInput()"></textarea>
                 </div>
             </div>
 
@@ -1136,10 +1474,24 @@ const DashboardHTML = `<!DOCTYPE html>
         function selectClient(client) {
             currentClient = client;
             document.querySelectorAll('.index-item').forEach(c => c.classList.remove('active'));
-            const card = document.getElementById(client === 'all' ? 'clientAll' : 'client_' + client);
+            const cardId = client === 'all' ? 'clientAll' : 'client_' + client.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const card = document.getElementById(cardId);
             if (card) card.classList.add('active');
             
+            const banner = document.getElementById('clientIsolationBanner');
+            if (banner) {
+                if (client === 'all') {
+                    banner.style.display = 'none';
+                } else {
+                    banner.style.display = 'flex';
+                    document.getElementById('isolatedClientTitle').innerText = client;
+                    let foundIp = Object.keys(discoveredClients).find(k => discoveredClients[k] === client) || client;
+                    document.getElementById('isolatedClientIp').innerText = '[' + foundIp + ']';
+                }
+            }
+
             containerClear();
+            updateMetrics();
             renderLogs();
             renderTerminal();
         }
@@ -1163,6 +1515,16 @@ const DashboardHTML = `<!DOCTYPE html>
             }
 
             try {
+                try {
+                    const clResp = await fetch('/api/v1/clients', { headers: getAuthHeaders() });
+                    if (clResp.ok) {
+                        const clList = await clResp.json();
+                        clList.forEach(c => {
+                            if (c.ip && c.name) discoveredClients[c.ip] = c.name;
+                        });
+                    }
+                } catch(e) {}
+
                 const clientsResp = await fetch('/api/v1/containers', { headers: getAuthHeaders() });
                 if (clientsResp.status === 401 || clientsResp.status === 403) {
                     document.getElementById('authOverlay').style.display = 'flex';
@@ -1170,13 +1532,14 @@ const DashboardHTML = `<!DOCTYPE html>
                 }
 
                 if (clientsResp.ok) {
-                    discoveredClients = await clientsResp.json();
-                    updateClientsList();
+                    const conts = await clientsResp.json();
+                    Object.assign(discoveredClients, conts);
                 }
 
                 const logsResp = await fetch('/api/v1/logs', { headers: getAuthHeaders() });
                 if (logsResp.ok) {
                     allLogs = await logsResp.json();
+                    updateClientsList();
                     updateMetrics();
                     renderLogs();
                     renderTerminal();
@@ -1205,10 +1568,38 @@ const DashboardHTML = `<!DOCTYPE html>
             const activeIds = new Set();
             activeIds.add('clientAll');
 
-            let counter = 1;
+            const clientStats = {};
             Object.entries(discoveredClients).forEach(([ip, name]) => {
-                const clientId = name;
-                const cardId = 'client_' + clientId;
+                clientStats[ip] = {
+                    ip: ip,
+                    name: name || ('sandbox-' + ip.replace(/[\.:]/g, '-')),
+                    total: 0,
+                    blocked: 0
+                };
+            });
+
+            allLogs.forEach(l => {
+                if (l.client_ip && l.client_ip !== '127.0.0.1' && l.client_ip !== '::1' && l.client_ip !== 'system' && l.client_ip !== 'gateway') {
+                    if (!clientStats[l.client_ip]) {
+                        clientStats[l.client_ip] = {
+                            ip: l.client_ip,
+                            name: discoveredClients[l.client_ip] || ('sandbox-' + l.client_ip.replace(/[\.:]/g, '-')),
+                            total: 0,
+                            blocked: 0
+                        };
+                        discoveredClients[l.client_ip] = clientStats[l.client_ip].name;
+                    }
+                    clientStats[l.client_ip].total++;
+                    if (l.status === 'deny') {
+                        clientStats[l.client_ip].blocked++;
+                    }
+                }
+            });
+
+            let counter = 1;
+            Object.values(clientStats).forEach(c => {
+                const clientId = c.name;
+                const cardId = 'client_' + clientId.replace(/[^a-zA-Z0-9_-]/g, '_');
                 activeIds.add(cardId);
                 const prefixNum = String(counter++).padStart(2, '0');
                 
@@ -1216,23 +1607,25 @@ const DashboardHTML = `<!DOCTYPE html>
                 if (!card) {
                     card = document.createElement('div');
                     card.id = cardId;
-                    card.onclick = () => selectClient(clientId);
+                    card.onclick = () => selectClient(c.name);
                     list.appendChild(card);
                 }
                 
-                card.className = 'index-item' + (currentClient === clientId ? ' active' : '');
+                card.className = 'index-item' + (currentClient === c.name || currentClient === c.ip ? ' active' : '');
                 
-                const escName = escapeHtml(name.toLowerCase());
-                const escIp = escapeHtml(ip);
+                const escName = escapeHtml(c.name.toLowerCase());
+                const escIp = escapeHtml(c.ip);
                 const escPrefix = escapeHtml(prefixNum);
+                const escBlocked = c.blocked;
                 
                 const expectedHtml = 
                     '<div class="index-header-row">' +
                         '<span class="index-name"><span class="index-num">' + escPrefix + ' //</span> ' + escName + '</span>' +
+                        (escBlocked > 0 ? '<span style="font-size: 10px; color: var(--destructive); font-weight: 700;">' + escBlocked + ' drop</span>' : '') +
                     '</div>' +
                     '<div class="index-ip-row">' +
                         '<span class="index-ip">' + escIp + '</span>' +
-                        '<span class="index-network-tag">sandbox</span>' +
+                        '<span class="index-network-tag" style="color: #10b981; border-color: rgba(16,185,129,0.3);">isolated</span>' +
                     '</div>';
                 
                 if (card.innerHTML !== expectedHtml) {
@@ -1249,10 +1642,16 @@ const DashboardHTML = `<!DOCTYPE html>
         }
 
         function updateMetrics() {
-            document.getElementById('metricTotal').innerText = allLogs.length;
-            document.getElementById('metricBlocked').innerText = allLogs.filter(l => l.status === 'deny').length;
-            document.getElementById('metricDns').innerText = allLogs.filter(l => l.type === 'dns' || l.type === 'localdns').length;
-            document.getElementById('metricExec').innerText = allLogs.filter(l => l.type === 'command').length;
+            const logsToCount = currentClient === 'all' 
+                ? allLogs 
+                : allLogs.filter(l => {
+                    const resolvedName = (discoveredClients[l.client_ip] || l.client_ip).toLowerCase();
+                    return resolvedName === currentClient.toLowerCase() || l.client_ip === currentClient;
+                });
+            document.getElementById('metricTotal').innerText = logsToCount.length;
+            document.getElementById('metricBlocked').innerText = logsToCount.filter(l => l.status === 'deny').length;
+            document.getElementById('metricDns').innerText = logsToCount.filter(l => l.type === 'dns' || l.type === 'localdns').length;
+            document.getElementById('metricExec').innerText = logsToCount.filter(l => l.type === 'command').length;
         }
 
         function renderLogs() {
@@ -1434,21 +1833,824 @@ const DashboardHTML = `<!DOCTYPE html>
         const savedColor = localStorage.getItem('ottergate_color') || 'blue';
         selectColor(savedColor);
 
-        async function renderConfigTab() {
-            if (!serverConfig) {
-                const cfgResp = await fetch('/api/v1/config', { headers: getAuthHeaders() });
-                if (cfgResp.ok) {
-                    serverConfig = await cfgResp.json();
-                } else {
-                    return;
-                }
+        let cfgViewMode = 'visual';
+        let autosaveActive = true;
+        let autosaveDebounceTimer = null;
+
+        function setCfgViewMode(mode) {
+            cfgViewMode = mode;
+            document.getElementById('btnCfgModeVisual').className = 'btn-ghost' + (mode === 'visual' ? ' active' : '');
+            document.getElementById('btnCfgModeRaw').className = 'btn-ghost' + (mode === 'raw' ? ' active' : '');
+            document.getElementById('cfgVisualView').style.display = (mode === 'visual' ? 'flex' : 'none');
+            document.getElementById('cfgRawView').style.display = (mode === 'raw' ? 'flex' : 'none');
+            if (mode === 'visual' && serverConfig) {
+                renderVisualConfig(serverConfig);
+            } else if (mode === 'raw' && serverConfig) {
+                document.getElementById('cfgRawJsonTextarea').value = JSON.stringify(serverConfig, null, 4);
             }
+        }
+
+        function toggleAutosave(enabled) {
+            autosaveActive = enabled;
+            const badge = document.getElementById('autosaveStatusBadge');
+            if (!enabled) {
+                if (autosaveDebounceTimer) clearTimeout(autosaveDebounceTimer);
+                badge.innerText = '● autosave: off';
+                badge.style.color = 'var(--text-muted)';
+            } else {
+                badge.innerText = '✓ autosave: ready';
+                badge.style.color = '#10b981';
+            }
+        }
+
+        function triggerAutosave() {
+            if (!autosaveActive) return;
+            const badge = document.getElementById('autosaveStatusBadge');
+            badge.innerText = '● pending...';
+            badge.style.color = '#f59e0b';
+            if (autosaveDebounceTimer) clearTimeout(autosaveDebounceTimer);
+            autosaveDebounceTimer = setTimeout(() => {
+                persistConfiguration(true);
+            }, 3000);
+        }
+
+        function saveAndSyncConfig(rerenderVisual = false) {
             document.getElementById('cfgRawJsonTextarea').value = JSON.stringify(serverConfig, null, 4);
+            if (rerenderVisual) {
+                renderVisualHosts();
+            }
+            triggerAutosave();
+        }
+
+        let lastPersistedJson = '';
+
+        async function renderConfigTab() {
+            try {
+                if (!serverConfig) {
+                    const cfgResp = await fetch('/api/v1/config', { headers: getAuthHeaders() });
+                    if (cfgResp.ok) {
+                        serverConfig = await cfgResp.json();
+                        lastPersistedJson = JSON.stringify(serverConfig);
+                    } else {
+                        return;
+                    }
+                } else if (!lastPersistedJson) {
+                    lastPersistedJson = JSON.stringify(serverConfig);
+                }
+                updateProfileScopeDropdown();
+                document.getElementById('cfgRawJsonTextarea').value = JSON.stringify(serverConfig, null, 4);
+                switchConfigProfileScope(currentCfgScope);
+            } catch (err) {
+                console.error("renderConfigTab exception:", err);
+            }
         }
 
         async function resetRawJsonConfig() {
             serverConfig = null;
-            renderConfigTab();
+            await renderConfigTab();
+            const badge = document.getElementById('autosaveStatusBadge');
+            badge.innerText = '✓ reloaded';
+            badge.style.color = '#10b981';
+        }
+
+        let currentCfgScope = '__global__';
+
+        function sanitizeIpForFilename(ipStr) {
+            return (ipStr || '').trim().replace(/\./g, '').replace(/:/g, '').replace(/\//g, '-');
+        }
+
+        function formatClientConfigFilename(clientName, clientIP) {
+            let cleanName = (clientName || 'client').toLowerCase().trim().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+            if (!cleanName) cleanName = 'client';
+            let cleanIP = sanitizeIpForFilename(clientIP);
+            if (!cleanIP) cleanIP = 'default';
+            return cleanName + '-' + cleanIP + '.json';
+        }
+
+        function getActiveFirewall() {
+            if (currentCfgScope !== '__global__') {
+                if (!serverConfig) serverConfig = {};
+                if (!serverConfig.clients) serverConfig.clients = {};
+                if (!serverConfig.clients[currentCfgScope]) serverConfig.clients[currentCfgScope] = {};
+                if (!serverConfig.clients[currentCfgScope].firewall) serverConfig.clients[currentCfgScope].firewall = {};
+                return serverConfig.clients[currentCfgScope].firewall;
+            }
+            if (!serverConfig) serverConfig = {};
+            if (!serverConfig.firewall) serverConfig.firewall = {};
+            return serverConfig.firewall;
+        }
+
+        function getActiveHosts() {
+            if (currentCfgScope !== '__global__') {
+                if (!serverConfig) serverConfig = {};
+                if (!serverConfig.clients) serverConfig.clients = {};
+                if (!serverConfig.clients[currentCfgScope]) serverConfig.clients[currentCfgScope] = {};
+                if (!serverConfig.clients[currentCfgScope].hosts) serverConfig.clients[currentCfgScope].hosts = {};
+                return serverConfig.clients[currentCfgScope].hosts;
+            }
+            if (!serverConfig) serverConfig = {};
+            if (!serverConfig.hosts) serverConfig.hosts = {};
+            return serverConfig.hosts;
+        }
+
+        function updateProfileScopeDropdown() {
+            const sel = document.getElementById('cfgProfileScope');
+            if (!sel) return;
+            const prevVal = currentCfgScope;
+            sel.innerHTML = '<option value="__global__">🌐 Global Gateway (Base Config)</option>';
+
+            const clientsMap = serverConfig?.clients || {};
+            const clientKeys = Object.keys(clientsMap);
+
+            clientKeys.forEach(k => {
+                const c = clientsMap[k];
+                const opt = document.createElement('option');
+                opt.value = k;
+                const cName = c.name || k;
+                const cIp = c.ip || k;
+                const fileName = formatClientConfigFilename(cName, cIp);
+                opt.innerText = '👤 ' + cName + ' [' + cIp + '] (' + fileName + ')';
+                sel.appendChild(opt);
+            });
+
+            if (discoveredClients) {
+                Object.keys(discoveredClients).forEach(ip => {
+                    if (!clientsMap[ip] && !clientKeys.some(k => clientsMap[k]?.ip === ip)) {
+                        const name = discoveredClients[ip];
+                        const opt = document.createElement('option');
+                        opt.value = ip;
+                        opt.innerText = '👤 ' + name + ' [' + ip + '] (detected)';
+                        sel.appendChild(opt);
+                    }
+                });
+            }
+
+            sel.value = prevVal;
+            if (!sel.value) sel.value = '__global__';
+        }
+
+        function switchConfigProfileScope(scope) {
+            currentCfgScope = scope;
+            const banner = document.getElementById('clientProfileBanner');
+            if (scope === '__global__') {
+                if (banner) banner.style.display = 'none';
+                renderVisualConfig(serverConfig);
+            } else {
+                if (banner) banner.style.display = 'flex';
+                loadClientProfileIntoUi(scope);
+            }
+        }
+
+        function loadClientProfileIntoUi(clientKey) {
+            if (!serverConfig) serverConfig = {};
+            if (!serverConfig.clients) serverConfig.clients = {};
+
+            let client = serverConfig.clients[clientKey];
+            if (!client) {
+                const guessedName = (discoveredClients && discoveredClients[clientKey]) || 'client';
+                client = {
+                    name: guessedName,
+                    ip: clientKey,
+                    headers: {},
+                    hosts: {},
+                    firewall: {
+                        allowlist_domains: [],
+                        blocklist_domains: [],
+                        allowlist_ips: [],
+                        blocklist_ips: []
+                    }
+                };
+                serverConfig.clients[clientKey] = client;
+            }
+
+            document.getElementById('cp_clientName').value = client.name || '';
+            document.getElementById('cp_clientIp').value = client.ip || clientKey;
+            updateClientFilenamePreview();
+            renderClientHeadersChips();
+            renderAllChips();
+            renderVisualHosts();
+        }
+
+        function updateClientFilenamePreview() {
+            const name = document.getElementById('cp_clientName')?.value || '';
+            const ip = document.getElementById('cp_clientIp')?.value || '';
+            const fname = formatClientConfigFilename(name, ip);
+            const badge = document.getElementById('cp_fileBadge');
+            const autoText = document.getElementById('cp_autoFilenameText');
+            if (badge) badge.innerText = fname;
+            if (autoText) autoText.innerText = fname;
+        }
+
+        function onClientIdentityChanged() {
+            updateClientFilenamePreview();
+            const name = document.getElementById('cp_clientName').value;
+            const ip = document.getElementById('cp_clientIp').value;
+
+            if (currentCfgScope !== '__global__' && serverConfig?.clients?.[currentCfgScope]) {
+                serverConfig.clients[currentCfgScope].name = name;
+                serverConfig.clients[currentCfgScope].ip = ip;
+                const cleanNewIp = (ip || '').trim();
+                if (cleanNewIp && cleanNewIp !== currentCfgScope) {
+                    serverConfig.clients[cleanNewIp] = serverConfig.clients[currentCfgScope];
+                    delete serverConfig.clients[currentCfgScope];
+                    currentCfgScope = cleanNewIp;
+                    updateProfileScopeDropdown();
+                }
+                saveAndSyncConfig(false);
+            }
+        }
+
+        function renderClientHeadersChips() {
+            const container = document.getElementById('cp_clientHeadersContainer');
+            if (!container) return;
+            container.innerHTML = '';
+            const client = (currentCfgScope !== '__global__') ? serverConfig?.clients?.[currentCfgScope] : null;
+            const hdrs = client?.headers || {};
+            const keys = Object.keys(hdrs);
+            if (keys.length === 0) {
+                container.innerHTML = '<span style="font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); padding: 4px;">No client-specific headers configured</span>';
+                return;
+            }
+            keys.forEach(k => {
+                const chip = document.createElement('span');
+                chip.className = 'chip';
+                chip.innerHTML = '<strong>' + escapeHtml(k) + ':</strong> <span>' + escapeHtml(hdrs[k]) + '</span><span class="chip-del" onclick="deleteClientHeader(\'' + encodeAttr(k) + '\')">&times;</span>';
+                container.appendChild(chip);
+            });
+        }
+
+        function addClientHeader() {
+            const kEl = document.getElementById('cp_new_hdr_key');
+            const vEl = document.getElementById('cp_new_hdr_val');
+            if (!kEl || !vEl || !kEl.value.trim()) return;
+            const k = kEl.value.trim();
+            const v = vEl.value.trim();
+
+            if (currentCfgScope === '__global__') return;
+            if (!serverConfig.clients[currentCfgScope]) return;
+            if (!serverConfig.clients[currentCfgScope].headers) {
+                serverConfig.clients[currentCfgScope].headers = {};
+            }
+            serverConfig.clients[currentCfgScope].headers[k] = v;
+            kEl.value = '';
+            vEl.value = '';
+            renderClientHeadersChips();
+            saveAndSyncConfig(false);
+        }
+
+        function deleteClientHeader(hk) {
+            if (currentCfgScope === '__global__') return;
+            if (!serverConfig?.clients?.[currentCfgScope]?.headers) return;
+            delete serverConfig.clients[currentCfgScope].headers[hk];
+            renderClientHeadersChips();
+            saveAndSyncConfig(false);
+        }
+
+        function promptAddClientProfile() {
+            const ip = prompt("Enter client IP address or CIDR subnet (e.g. 172.20.0.102):");
+            if (!ip || !ip.trim()) return;
+            const cleanIp = ip.trim();
+            if (!serverConfig) serverConfig = {};
+            if (!serverConfig.clients) serverConfig.clients = {};
+            if (!serverConfig.clients[cleanIp]) {
+                serverConfig.clients[cleanIp] = {
+                    name: 'client',
+                    ip: cleanIp,
+                    headers: {},
+                    hosts: {},
+                    firewall: {
+                        allowlist_domains: [],
+                        blocklist_domains: [],
+                        allowlist_ips: [],
+                        blocklist_ips: []
+                    }
+                };
+            }
+            updateProfileScopeDropdown();
+            document.getElementById('cfgProfileScope').value = cleanIp;
+            switchConfigProfileScope(cleanIp);
+            saveAndSyncConfig(false);
+        }
+
+        function deleteCurrentClientProfile() {
+            if (currentCfgScope === '__global__') return;
+            if (confirm("Delete client profile for " + currentCfgScope + "? (Reverts to base global config)")) {
+                delete serverConfig.clients[currentCfgScope];
+                currentCfgScope = '__global__';
+                updateProfileScopeDropdown();
+                switchConfigProfileScope('__global__');
+                saveAndSyncConfig(false);
+            }
+        }
+
+        function updateIpv6Ui(isEnabled) {
+            const btn = document.getElementById('vf_enableIpv6Btn');
+            const dot = document.getElementById('vf_enableIpv6Dot');
+            const txt = document.getElementById('vf_enableIpv6Text');
+
+            const color = isEnabled ? '#10b981' : 'var(--destructive)';
+            const label = isEnabled ? 'enabled' : 'disabled';
+            const pressed = isEnabled ? 'true' : 'false';
+
+            if (btn) btn.setAttribute('aria-pressed', pressed);
+            if (dot) dot.style.background = color;
+            if (txt) {
+                txt.style.color = color;
+                txt.innerText = label;
+            }
+        }
+
+        function toggleIpv6Setting() {
+            if (!serverConfig) serverConfig = {};
+            const currentlyEnabled = (serverConfig.enableIpv6 !== false);
+            const newState = !currentlyEnabled;
+            serverConfig.enableIpv6 = newState;
+            updateIpv6Ui(newState);
+            saveAndSyncConfig(false);
+        }
+
+        function renderVisualConfig(cfg) {
+            if (!cfg) return;
+            updateIpv6Ui(cfg.enableIpv6 !== false);
+            document.getElementById('vf_port').value = cfg.port ?? 53;
+            document.getElementById('vf_fallbackDns').value = cfg.fallbackDns || '';
+            document.getElementById('vf_httpPort').value = cfg.httpPort ?? 80;
+            document.getElementById('vf_httpsPort').value = cfg.httpsPort ?? 443;
+            document.getElementById('vf_dotPort').value = cfg.dotPort ?? '';
+            document.getElementById('vf_dohPort').value = cfg.dohPort ?? '';
+            document.getElementById('vf_upstreamHttpProxy').value = cfg.upstreamHttpProxy || '';
+            document.getElementById('vf_upstreamHttpsProxy').value = cfg.upstreamHttpsProxy || '';
+            document.getElementById('vf_upstreamNoProxy').value = cfg.upstreamNoProxy || '';
+
+            document.getElementById('vf_maxTcpConnections').value = cfg.maxTcpConnections ?? 1000;
+            document.getElementById('vf_tcpIdleTimeoutMs').value = cfg.tcpIdleTimeoutMs ?? 0;
+            document.getElementById('vf_rateLimitMaxRequests').value = cfg.rateLimitMaxRequests ?? 200;
+            document.getElementById('vf_rateLimitWindowMs').value = cfg.rateLimitWindowMs ?? 1000;
+            document.getElementById('vf_dnsCacheMaxSize').value = cfg.dnsCacheMaxSize ?? 1024;
+            document.getElementById('vf_dnsCacheTtlMs').value = cfg.dnsCacheTtlMs ?? 300000;
+
+            const fw = cfg.firewall || {};
+            document.getElementById('vf_defaultPolicy').value = fw.defaultPolicy || 'deny';
+            renderAllChips();
+            renderVisualHosts();
+        }
+
+        function renderAllChips() {
+            const fw = serverConfig?.firewall || {};
+            renderChips('allowlist_domains', fw.allowlist_domains || []);
+            renderChips('blocklist_domains', fw.blocklist_domains || []);
+            renderChips('allowlist_ips', fw.allowlist_ips || []);
+            renderChips('blocklist_ips', fw.blocklist_ips || []);
+            renderChips('allowlist_ranges', fw.allowlist_ranges || []);
+            renderChips('blocklist_ranges', fw.blocklist_ranges || []);
+        }
+
+        function renderChips(cat, items) {
+            const el = document.getElementById('vf_chips_' + cat);
+            if (!el) return;
+            el.innerHTML = '';
+            items.forEach((item, idx) => {
+                const chip = document.createElement('span');
+                chip.className = 'chip';
+                chip.innerHTML = '<span>' + escapeHtml(item) + '</span><span class="chip-del" onclick="removeChipItem(\'' + cat + '\', ' + idx + ')">&times;</span>';
+                el.appendChild(chip);
+            });
+        }
+
+        function addChipItem(cat) {
+            const inp = document.getElementById('input_add_' + cat);
+            if (!inp || !inp.value.trim()) return;
+            const val = inp.value.trim();
+            if (!serverConfig) serverConfig = {};
+            if (!serverConfig.firewall) serverConfig.firewall = {};
+            if (!serverConfig.firewall[cat]) serverConfig.firewall[cat] = [];
+            if (!serverConfig.firewall[cat].includes(val)) {
+                serverConfig.firewall[cat].push(val);
+                inp.value = '';
+                renderChips(cat, serverConfig.firewall[cat]);
+                saveAndSyncConfig();
+            }
+        }
+
+        function removeChipItem(cat, idx) {
+            if (!serverConfig?.firewall?.[cat]) return;
+            serverConfig.firewall[cat].splice(idx, 1);
+            renderChips(cat, serverConfig.firewall[cat]);
+            saveAndSyncConfig();
+        }
+
+        function encodeAttr(str) {
+            if (!str) return '';
+            return encodeURIComponent(str).replace(/'/g, "%27");
+        }
+
+        function renderVisualHosts() {
+            const container = document.getElementById('visualHostsContainer');
+            if (!container) return;
+            container.innerHTML = '';
+            const hosts = getActiveHosts();
+
+            Object.entries(hosts).forEach(([hostKey, hostCfg]) => {
+                const card = document.createElement('div');
+                card.className = 'host-card';
+                card.id = 'hostCard_' + hashCode(hostKey);
+
+                const records = hostCfg.records || [];
+                const hp = hostCfg.http_proxy || { enabled: false, upstream: '', headers: {}, url_rules: [] };
+                const tp = hostCfg.tls_proxy || { targetIp: '', targetPort: 0 };
+                const red = hostCfg.redirect || { enabled: false, code: 301, target: '' };
+                const encH = encodeAttr(hostKey);
+
+                let recordsRows = '';
+                records.forEach((r, rIdx) => {
+                    const val = r.address || r.target || (r.data ? r.data.join(', ') : '') || r.exchange || '';
+                    recordsRows += 
+                        '<tr>' +
+                            '<td style="padding: 4px 8px; font-family: var(--font-mono); font-size: 11px;">' + escapeHtml(r.type) + '</td>' +
+                            '<td style="padding: 4px 8px; font-family: var(--font-mono); font-size: 11px;">' + escapeHtml(val) + '</td>' +
+                            '<td style="padding: 4px 8px; text-align: right;"><button class="btn-danger" style="height: 1.4rem; padding: 0 6px;" onclick="deleteVisualRecord(decodeURIComponent(\'' + encH + '\'), ' + rIdx + ')">&times;</button></td>' +
+                        '</tr>';
+                });
+
+                let headersRows = '';
+                const headers = hp.headers || {};
+                Object.entries(headers).forEach(([k, v]) => {
+                    const encK = encodeAttr(k);
+                    headersRows +=
+                        '<tr>' +
+                            '<td style="padding: 4px 8px; font-family: var(--font-mono); font-size: 11px; font-weight: 600;">' + escapeHtml(k) + '</td>' +
+                            '<td style="padding: 4px 8px; font-family: var(--font-mono); font-size: 11px;">' + escapeHtml(v) + '</td>' +
+                            '<td style="padding: 4px 8px; text-align: right;"><button class="btn-danger" style="height: 1.4rem; padding: 0 6px;" onclick="deleteVisualHeader(decodeURIComponent(\'' + encH + '\'), decodeURIComponent(\'' + encK + '\'))">&times;</button></td>' +
+                        '</tr>';
+                });
+
+                let urlRulesHtml = '';
+                const urlRules = hp.url_rules || [];
+                urlRules.forEach((rule, ruleIdx) => {
+                    let ruleHeadersRows = '';
+                    Object.entries(rule.headers || {}).forEach(([rk, rv]) => {
+                        const encRk = encodeAttr(rk);
+                        ruleHeadersRows += 
+                            '<tr>' +
+                                '<td style="padding: 3px 6px; font-family: var(--font-mono); font-size: 11px; font-weight: 600;">' + escapeHtml(rk) + '</td>' +
+                                '<td style="padding: 3px 6px; font-family: var(--font-mono); font-size: 11px;">' + escapeHtml(rv) + '</td>' +
+                                '<td style="padding: 3px 6px; text-align: right;"><button class="btn-danger" style="height: 1.3rem; padding: 0 5px;" onclick="deleteVisualUrlHeader(decodeURIComponent(\'' + encH + '\'), ' + ruleIdx + ', decodeURIComponent(\'' + encRk + '\'))">&times;</button></td>' +
+                            '</tr>';
+                    });
+
+                    urlRulesHtml += 
+                        '<div class="url-rule-card">' +
+                            '<div style="display: flex; justify-content: space-between; align-items: center;">' +
+                                '<div style="display: flex; gap: 8px; align-items: center; flex: 1;">' +
+                                    '<span style="font-size: 11px; font-weight: 600; color: var(--primary); font-family: var(--font-mono);">URL Path:</span>' +
+                                    '<input type="text" class="input-field" style="width: 180px; height: 1.6rem; font-family: var(--font-mono); font-size: 11px;" value="' + escapeHtml(rule.path || '') + '" onchange="updateUrlRulePath(decodeURIComponent(\'' + encH + '\'), ' + ruleIdx + ', this.value)" placeholder="/v1/chat">' +
+                                    '<input type="text" class="input-field" style="flex: 1; height: 1.6rem; font-family: var(--font-mono); font-size: 11px;" value="' + escapeHtml(rule.upstream || '') + '" onchange="updateUrlRuleUpstream(decodeURIComponent(\'' + encH + '\'), ' + ruleIdx + ', this.value)" placeholder="optional URL upstream">' +
+                                '</div>' +
+                                '<button class="btn-danger" style="height: 1.5rem; margin-left: 8px;" onclick="deleteVisualUrlRule(decodeURIComponent(\'' + encH + '\'), ' + ruleIdx + ')">remove rule</button>' +
+                            '</div>' +
+                            '<div style="margin-top: 6px;">' +
+                                '<table style="width: 100%; border-collapse: collapse; margin-bottom: 6px;">' +
+                                    '<thead><tr style="border-bottom: 1px solid var(--border-color); text-align: left; font-size: 10px; color: var(--text-muted);"><th style="padding: 2px 6px;">header name</th><th style="padding: 2px 6px;">injected value</th><th style="width: 40px;"></th></tr></thead>' +
+                                    '<tbody>' + ruleHeadersRows + '</tbody>' +
+                                '</table>' +
+                                '<div style="display: flex; gap: 6px;">' +
+                                    '<input type="text" class="input-field" id="new_url_hdr_k_' + hashCode(hostKey) + '_' + ruleIdx + '" placeholder="header name (e.g. Authorization)" style="height: 1.6rem; font-size: 11px;">' +
+                                    '<input type="text" class="input-field" id="new_url_hdr_v_' + hashCode(hostKey) + '_' + ruleIdx + '" placeholder="header value" style="height: 1.6rem; font-size: 11px;">' +
+                                    '<button class="btn-secondary" style="height: 1.6rem; padding: 0 8px; font-size: 10px;" onclick="addVisualUrlHeader(decodeURIComponent(\'' + encH + '\'), ' + ruleIdx + ')">+ add</button>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>';
+                });
+
+                card.innerHTML = 
+                    '<div class="host-card-header">' +
+                        '<div style="display: flex; align-items: center; gap: 8px;">' +
+                            '<strong style="font-family: var(--font-mono); font-size: 13px; color: var(--primary);">' + escapeHtml(hostKey) + '</strong>' +
+                        '</div>' +
+                        '<button class="btn-danger" style="height: 1.6rem;" onclick="deleteVisualHost(decodeURIComponent(\'' + encH + '\'))">delete host</button>' +
+                    '</div>' +
+                    '<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">' +
+                        '<div>' +
+                            '<div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase;">DNS Records</div>' +
+                            '<table style="width: 100%; border-collapse: collapse; border: 1px solid var(--border-color); border-radius: var(--radius); margin-bottom: 8px;">' +
+                                '<thead><tr style="background: var(--bg-muted); border-bottom: 1px solid var(--border-color); text-align: left; font-size: 10px; color: var(--text-muted);"><th style="padding: 4px 8px;">type</th><th style="padding: 4px 8px;">address / target</th><th style="width: 30px;"></th></tr></thead>' +
+                                '<tbody>' + (recordsRows || '<tr><td colspan="3" style="padding: 8px; font-size: 11px; color: var(--text-muted); text-align: center;">no records configured</td></tr>') + '</tbody>' +
+                            '</table>' +
+                            '<div style="display: flex; gap: 6px; margin-bottom: 14px;">' +
+                                '<select class="input-field" id="new_rec_type_' + hashCode(hostKey) + '" style="width: 80px; height: 1.8rem; font-size: 11px;">' +
+                                    '<option value="A">A</option><option value="AAAA">AAAA</option><option value="TXT">TXT</option><option value="CNAME">CNAME</option><option value="MX">MX</option><option value="SRV">SRV</option>' +
+                                '</select>' +
+                                '<input type="text" class="input-field" id="new_rec_val_' + hashCode(hostKey) + '" placeholder="ip or target" style="height: 1.8rem; font-size: 11px; flex: 1;">' +
+                                '<button class="btn-secondary" style="height: 1.8rem; padding: 0 8px; font-size: 11px;" onclick="addVisualRecord(decodeURIComponent(\'' + encH + '\'))">+ record</button>' +
+                            '</div>' +
+                            '<div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase;">TLS SNI Proxy & HTTP Redirect</div>' +
+                            '<div style="display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--border-color); border-radius: var(--radius); background: var(--bg-base);">' +
+                                '<div style="display: flex; gap: 8px; align-items: center;">' +
+                                    '<span style="font-size: 11px; font-family: var(--font-mono); width: 80px;">tls_proxy:</span>' +
+                                    '<input type="text" class="input-field" style="flex: 1; height: 1.6rem; font-size: 11px;" value="' + escapeHtml(tp.targetIp || '') + '" onchange="updateHostTlsProxy(decodeURIComponent(\'' + encH + '\'), \'targetIp\', this.value)" placeholder="Target IP (e.g. 172.21.0.100)">' +
+                                    '<input type="number" class="input-field" style="width: 70px; height: 1.6rem; font-size: 11px;" value="' + (tp.targetPort || '') + '" onchange="updateHostTlsProxy(decodeURIComponent(\'' + encH + '\'), \'targetPort\', this.value)" placeholder="Port">' +
+                                '</div>' +
+                                '<div style="display: flex; gap: 8px; align-items: center;">' +
+                                    '<span style="font-size: 11px; font-family: var(--font-mono); width: 80px;">redirect:</span>' +
+                                    '<select class="input-field" style="width: 80px; height: 1.6rem; font-size: 11px;" onchange="updateHostRedirect(decodeURIComponent(\'' + encH + '\'), \'code\', this.value)">' +
+                                        '<option value="301"' + (red.code === 301 ? ' selected' : '') + '>301 Perm</option>' +
+                                        '<option value="302"' + (red.code === 302 ? ' selected' : '') + '>302 Found</option>' +
+                                    '</select>' +
+                                    '<input type="text" class="input-field" style="flex: 1; height: 1.6rem; font-size: 11px;" value="' + escapeHtml(red.target || '') + '" onchange="updateHostRedirect(decodeURIComponent(\'' + encH + '\'), \'target\', this.value)" placeholder="Target URL">' +
+                                    '<label style="display: flex; align-items: center; gap: 4px; font-size: 11px;"><input type="checkbox" ' + (red.enabled ? 'checked' : '') + ' onchange="updateHostRedirect(decodeURIComponent(\'' + encH + '\'), \'enabled\', this.checked)"> on</label>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>' +
+
+                        '<div>' +
+                            '<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">' +
+                                '<span style="font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase;">L7 HTTP Reverse Proxy</span>' +
+                                '<label style="display: flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer;"><input type="checkbox" ' + (hp.enabled ? 'checked' : '') + ' onchange="updateHostHttpProxy(decodeURIComponent(\'' + encH + '\'), \'enabled\', this.checked)"> enabled</label>' +
+                            '</div>' +
+                            '<div style="display: flex; gap: 8px; margin-bottom: 8px;">' +
+                                '<input type="text" class="input-field" style="flex: 1; height: 1.8rem; font-size: 11px;" value="' + escapeHtml(hp.upstream || '') + '" onchange="updateHostHttpProxy(decodeURIComponent(\'' + encH + '\'), \'upstream\', this.value)" placeholder="Upstream URL (e.g. https://api.openai.com)">' +
+                            '</div>' +
+                            '<div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px; font-family: var(--font-mono);">Host Request Headers</div>' +
+                            '<table style="width: 100%; border-collapse: collapse; border: 1px solid var(--border-color); border-radius: var(--radius); margin-bottom: 6px;">' +
+                                '<thead><tr style="background: var(--bg-muted); border-bottom: 1px solid var(--border-color); text-align: left; font-size: 10px; color: var(--text-muted);"><th style="padding: 3px 6px;">header name</th><th style="padding: 3px 6px;">header value</th><th style="width: 30px;"></th></tr></thead>' +
+                                '<tbody>' + (headersRows || '<tr><td colspan="3" style="padding: 6px; font-size: 11px; color: var(--text-muted); text-align: center;">no headers</td></tr>') + '</tbody>' +
+                            '</table>' +
+                            '<div style="display: flex; gap: 6px; margin-bottom: 12px;">' +
+                                '<input type="text" class="input-field" id="new_hdr_k_' + hashCode(hostKey) + '" placeholder="header name" style="height: 1.6rem; font-size: 11px;">' +
+                                '<input type="text" class="input-field" id="new_hdr_v_' + hashCode(hostKey) + '" placeholder="value" style="height: 1.6rem; font-size: 11px;">' +
+                                '<button class="btn-secondary" style="height: 1.6rem; padding: 0 8px; font-size: 10px;" onclick="addVisualHeader(decodeURIComponent(\'' + encH + '\'))">+ header</button>' +
+                            '</div>' +
+
+                            '<div style="border-top: 1px solid var(--border-color); padding-top: 8px;">' +
+                                '<div style="display: flex; justify-content: space-between; align-items: center;">' +
+                                    '<span style="font-size: 11px; font-weight: 600; color: var(--primary); text-transform: uppercase;">URL Header Injection Rules</span>' +
+                                    '<button class="btn-secondary" style="height: 1.5rem; padding: 0 6px; font-size: 10px;" onclick="addVisualUrlRule(decodeURIComponent(\'' + encH + '\'))">+ add url rule</button>' +
+                                '</div>' +
+                                (urlRulesHtml || '<div style="font-size: 11px; color: var(--text-muted); margin-top: 6px; font-style: italic;">no url-specific rules configured</div>') +
+                            '</div>' +
+                        '</div>' +
+                    '</div>';
+
+                container.appendChild(card);
+            });
+        }
+
+        function addVisualHost() {
+            const hostName = prompt("Enter domain name for new host (e.g. my-api.loop or *):");
+            if (!hostName || !hostName.trim()) return;
+            const h = hostName.trim();
+            const hosts = getActiveHosts();
+            if (hosts[h]) {
+                alert("Host already exists: " + h);
+                return;
+            }
+            hosts[h] = {
+                records: [{ type: "A", address: "172.20.0.53" }],
+                http_proxy: { enabled: true, upstream: "https://api.openai.com", headers: {} }
+            };
+            saveAndSyncConfig(true);
+        }
+
+        function deleteVisualHost(hostKey) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (confirm("Delete host " + hostKey + "?")) {
+                delete hosts[hostKey];
+                saveAndSyncConfig(true);
+            }
+        }
+
+        function addVisualRecord(hostKey) {
+            const typeEl = document.getElementById('new_rec_type_' + hashCode(hostKey));
+            const valEl = document.getElementById('new_rec_val_' + hashCode(hostKey));
+            if (!valEl || !valEl.value.trim()) return;
+            const rType = typeEl.value;
+            const rVal = valEl.value.trim();
+
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].records) hosts[hostKey].records = [];
+            
+            // Deduplicate: prevent adding identical DNS records
+            const isDup = hosts[hostKey].records.some(r => {
+                if (r.type !== rType) return false;
+                if ((rType === 'A' || rType === 'AAAA') && r.address === rVal) return true;
+                if (rType === 'TXT' && r.data && r.data.includes(rVal)) return true;
+                if ((rType === 'CNAME' || rType === 'MX' || rType === 'NS') && r.target === rVal) return true;
+                return false;
+            });
+            if (isDup) {
+                alert("Duplicate record already exists for " + hostKey);
+                return;
+            }
+
+            const newRec = { type: rType };
+            if (rType === 'A' || rType === 'AAAA') newRec.address = rVal;
+            else if (rType === 'TXT') newRec.data = [rVal];
+            else newRec.target = rVal;
+
+            hosts[hostKey].records.push(newRec);
+            valEl.value = '';
+            saveAndSyncConfig(true);
+        }
+
+        function deleteVisualRecord(hostKey, idx) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.records) return;
+            hosts[hostKey].records.splice(idx, 1);
+            saveAndSyncConfig(true);
+        }
+
+        function updateHostHttpProxy(hostKey, field, val) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].http_proxy) {
+                hosts[hostKey].http_proxy = { enabled: false, upstream: '' };
+            }
+            hosts[hostKey].http_proxy[field] = val;
+            saveAndSyncConfig();
+        }
+
+        function addVisualHeader(hostKey) {
+            const kEl = document.getElementById('new_hdr_k_' + hashCode(hostKey));
+            const vEl = document.getElementById('new_hdr_v_' + hashCode(hostKey));
+            if (!kEl || !vEl || !kEl.value.trim()) return;
+            const hk = kEl.value.trim();
+            const hv = vEl.value.trim();
+
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].http_proxy) hosts[hostKey].http_proxy = { enabled: true };
+            if (!hosts[hostKey].http_proxy.headers) hosts[hostKey].http_proxy.headers = {};
+
+            hosts[hostKey].http_proxy.headers[hk] = hv;
+            kEl.value = '';
+            vEl.value = '';
+            saveAndSyncConfig(true);
+        }
+
+        function deleteVisualHeader(hostKey, hk) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.headers) return;
+            delete hosts[hostKey].http_proxy.headers[hk];
+            saveAndSyncConfig(true);
+        }
+
+        function addVisualUrlRule(hostKey) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].http_proxy) hosts[hostKey].http_proxy = { enabled: true };
+            if (!hosts[hostKey].http_proxy.url_rules) hosts[hostKey].http_proxy.url_rules = [];
+
+            hosts[hostKey].http_proxy.url_rules.push({
+                path: '/v1/chat',
+                headers: { 'Authorization': 'Bearer sk-sample' }
+            });
+            saveAndSyncConfig(true);
+        }
+
+        function deleteVisualUrlRule(hostKey, idx) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.url_rules) return;
+            hosts[hostKey].http_proxy.url_rules.splice(idx, 1);
+            saveAndSyncConfig(true);
+        }
+
+        function updateUrlRulePath(hostKey, idx, val) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.url_rules?.[idx]) return;
+            hosts[hostKey].http_proxy.url_rules[idx].path = val;
+            saveAndSyncConfig();
+        }
+
+        function updateUrlRuleUpstream(hostKey, idx, val) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.url_rules?.[idx]) return;
+            hosts[hostKey].http_proxy.url_rules[idx].upstream = val;
+            saveAndSyncConfig();
+        }
+
+        function addVisualUrlHeader(hostKey, ruleIdx) {
+            const kEl = document.getElementById('new_url_hdr_k_' + hashCode(hostKey) + '_' + ruleIdx);
+            const vEl = document.getElementById('new_url_hdr_v_' + hashCode(hostKey) + '_' + ruleIdx);
+            if (!kEl || !vEl || !kEl.value.trim()) return;
+            const hk = kEl.value.trim();
+            const hv = vEl.value.trim();
+
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.url_rules?.[ruleIdx]) return;
+            if (!hosts[hostKey].http_proxy.url_rules[ruleIdx].headers) {
+                hosts[hostKey].http_proxy.url_rules[ruleIdx].headers = {};
+            }
+            hosts[hostKey].http_proxy.url_rules[ruleIdx].headers[hk] = hv;
+            kEl.value = '';
+            vEl.value = '';
+            saveAndSyncConfig(true);
+        }
+
+        function deleteVisualUrlHeader(hostKey, ruleIdx, hk) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]?.http_proxy?.url_rules?.[ruleIdx]?.headers) return;
+            delete hosts[hostKey].http_proxy.url_rules[ruleIdx].headers[hk];
+            saveAndSyncConfig(true);
+        }
+
+        function updateHostTlsProxy(hostKey, field, val) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].tls_proxy) {
+                hosts[hostKey].tls_proxy = {};
+            }
+            if (field === 'targetPort') {
+                hosts[hostKey].tls_proxy[field] = parseInt(val, 10) || 0;
+            } else {
+                hosts[hostKey].tls_proxy[field] = val;
+            }
+            saveAndSyncConfig();
+        }
+
+        function updateHostRedirect(hostKey, field, val) {
+            const hosts = getActiveHosts();
+            if (!hosts?.[hostKey]) return;
+            if (!hosts[hostKey].redirect) {
+                hosts[hostKey].redirect = { enabled: false, code: 301, target: '' };
+            }
+            if (field === 'code') {
+                hosts[hostKey].redirect[field] = parseInt(val, 10) || 301;
+            } else {
+                hosts[hostKey].redirect[field] = val;
+            }
+            saveAndSyncConfig();
+        }
+
+        function syncVisualToConfig() {
+            if (!serverConfig) serverConfig = {};
+            if (currentCfgScope === '__global__') {
+                const ipv6Btn = document.getElementById('vf_enableIpv6Btn');
+                if (ipv6Btn) {
+                    serverConfig.enableIpv6 = (ipv6Btn.getAttribute('aria-pressed') !== 'false');
+                } else if (serverConfig.enableIpv6 === undefined) {
+                    serverConfig.enableIpv6 = true;
+                }
+                serverConfig.port = parseInt(document.getElementById('vf_port').value, 10) || 53;
+                serverConfig.fallbackDns = document.getElementById('vf_fallbackDns').value.trim();
+                
+                const httpPortVal = document.getElementById('vf_httpPort').value;
+                serverConfig.httpPort = httpPortVal !== '' ? parseInt(httpPortVal, 10) : null;
+                
+                const httpsPortVal = document.getElementById('vf_httpsPort').value;
+                serverConfig.httpsPort = httpsPortVal !== '' ? parseInt(httpsPortVal, 10) : null;
+
+                const dotPortVal = document.getElementById('vf_dotPort').value;
+                serverConfig.dotPort = dotPortVal !== '' ? parseInt(dotPortVal, 10) : null;
+
+                const dohPortVal = document.getElementById('vf_dohPort').value;
+                serverConfig.dohPort = dohPortVal !== '' ? parseInt(dohPortVal, 10) : null;
+
+                serverConfig.upstreamHttpProxy = document.getElementById('vf_upstreamHttpProxy').value.trim();
+                serverConfig.upstreamHttpsProxy = document.getElementById('vf_upstreamHttpsProxy').value.trim();
+                serverConfig.upstreamNoProxy = document.getElementById('vf_upstreamNoProxy').value.trim();
+
+                serverConfig.maxTcpConnections = parseInt(document.getElementById('vf_maxTcpConnections').value, 10) || 1000;
+                serverConfig.tcpIdleTimeoutMs = parseInt(document.getElementById('vf_tcpIdleTimeoutMs').value, 10) || 0;
+                serverConfig.rateLimitMaxRequests = parseInt(document.getElementById('vf_rateLimitMaxRequests').value, 10) || 200;
+                serverConfig.rateLimitWindowMs = parseInt(document.getElementById('vf_rateLimitWindowMs').value, 10) || 1000;
+                serverConfig.dnsCacheMaxSize = parseInt(document.getElementById('vf_dnsCacheMaxSize').value, 10) || 1024;
+                serverConfig.dnsCacheTtlMs = parseInt(document.getElementById('vf_dnsCacheTtlMs').value, 10) || 300000;
+
+                if (!serverConfig.firewall) serverConfig.firewall = {};
+                serverConfig.firewall.defaultPolicy = document.getElementById('vf_defaultPolicy').value;
+            } else {
+                if (!serverConfig.clients) serverConfig.clients = {};
+                if (!serverConfig.clients[currentCfgScope]) serverConfig.clients[currentCfgScope] = {};
+                const c = serverConfig.clients[currentCfgScope];
+                const newName = document.getElementById('cp_clientName').value.trim();
+                const newIp = document.getElementById('cp_clientIp').value.trim() || currentCfgScope;
+                c.name = newName;
+                c.ip = newIp;
+                if (!c.firewall) c.firewall = {};
+                c.firewall.defaultPolicy = document.getElementById('vf_defaultPolicy').value;
+            }
+
+            saveAndSyncConfig();
+        }
+
+        function onVisualFieldChange() {
+            syncVisualToConfig();
+        }
+
+        function onRawJsonInput() {
+            const rawVal = document.getElementById('cfgRawJsonTextarea').value;
+            try {
+                const parsed = JSON.parse(rawVal);
+                serverConfig = parsed;
+                renderVisualConfig(serverConfig);
+                triggerAutosave();
+            } catch(e) {
+                const badge = document.getElementById('autosaveStatusBadge');
+                badge.innerText = '⚠ Invalid JSON';
+                badge.style.color = 'var(--destructive)';
+            }
         }
 
         function sha256_pure(ascii) {
@@ -1541,20 +2743,47 @@ const DashboardHTML = `<!DOCTYPE html>
             return sha256_pure(message);
         }
 
-        async function persistConfiguration() {
+        let isPersisting = false;
+        let clientUsedNonces = new Set();
+
+        async function persistConfiguration(silent = false) {
+            if (isPersisting) return;
+
             const overlay = document.getElementById('powOverlay');
-            overlay.style.display = 'flex';
+            const badge = document.getElementById('autosaveStatusBadge');
+
+            const payloadStr = document.getElementById('cfgRawJsonTextarea').value;
+            let parsed;
+            try {
+                parsed = JSON.parse(payloadStr);
+            } catch (err) {
+                if (!silent) alert("JSON SYNTAX ERROR :: " + err.message);
+                if (badge) {
+                    badge.innerText = '⚠ json syntax error';
+                    badge.style.color = 'var(--destructive)';
+                }
+                return;
+            }
+
+            // Do not autosave if configuration has not changed from persisted baseline
+            if (silent && lastPersistedJson && JSON.stringify(parsed) === lastPersistedJson) {
+                if (badge) {
+                    badge.innerText = '✓ synced';
+                    badge.style.color = '#10b981';
+                }
+                return;
+            }
+
+            isPersisting = true;
+
+            if (!silent && overlay) {
+                overlay.style.display = 'flex';
+            } else if (badge) {
+                badge.innerText = '⟳ autosaving...';
+                badge.style.color = 'var(--primary)';
+            }
 
             try {
-                const payloadStr = document.getElementById('cfgRawJsonTextarea').value;
-                let parsed;
-                try {
-                    parsed = JSON.parse(payloadStr);
-                } catch (err) {
-                    alert("JSON SYNTAX ERROR :: " + err.message);
-                    return;
-                }
-
                 const payloadHash = await computeSHA256(payloadStr);
 
                 const challengeResp = await fetch('/api/v1/pow-challenge?payload_hash=' + payloadHash, {
@@ -1568,17 +2797,26 @@ const DashboardHTML = `<!DOCTYPE html>
                 const chalData = await challengeResp.json();
                 const challenge = chalData.challenge;
 
-                let nonce = 0;
+                let nonce = Math.floor(Math.random() * 20000);
                 let found = false;
+                let attempts = 0;
                 
-                while (!found) {
-                    const testString = challenge + nonce;
-                    const hashResult = await computeSHA256(testString);
-                    if (hashResult.substring(0, 4) === '0000') {
-                        found = true;
-                        break;
+                while (!found && attempts < 2000000) {
+                    if (!clientUsedNonces.has(nonce)) {
+                        const testString = challenge + nonce;
+                        const hashResult = sha256_pure(testString);
+                        if (hashResult.substring(0, 4) === '0000') {
+                            clientUsedNonces.add(nonce);
+                            found = true;
+                            break;
+                        }
                     }
                     nonce++;
+                    attempts++;
+                }
+
+                if (!found) {
+                    throw new Error("Could not solve Proof of Work challenge within bounds");
                 }
 
                 const putHeaders = Object.assign({}, getAuthHeaders(), {
@@ -1594,17 +2832,41 @@ const DashboardHTML = `<!DOCTYPE html>
 
                 if (putResp.ok) {
                     serverConfig = parsed;
-                    alert("Configuration persisted and components reloaded successfully!");
-                    renderConfigTab();
+                    lastPersistedJson = JSON.stringify(serverConfig);
+                    const timeStr = new Date().toLocaleTimeString();
+                    if (badge) {
+                        badge.innerText = '✓ synced ' + timeStr;
+                        badge.style.color = '#10b981';
+                    }
+                    if (!silent) {
+                        alert("Configuration persisted and components reloaded successfully!");
+                        renderConfigTab();
+                    }
                 } else {
                     const errData = await putResp.json().catch(() => ({}));
-                    alert("PERSISTENCE FAULT :: " + (errData.error || "Cryptographic constraint rejection."));
+                    const errMsg = errData.error || "Cryptographic constraint rejection.";
+                    if (badge) {
+                        badge.innerText = '⚠ save failed';
+                        badge.style.color = 'var(--destructive)';
+                    }
+                    if (!silent) {
+                        alert("PERSISTENCE FAULT :: " + errMsg);
+                    }
                 }
             } catch (err) {
                 console.error(err);
-                alert("DEPLOYMENT ERROR :: " + err.message);
+                if (badge) {
+                    badge.innerText = '⚠ deployment fault';
+                    badge.style.color = 'var(--destructive)';
+                }
+                if (!silent) {
+                    alert("DEPLOYMENT ERROR :: " + err.message);
+                }
             } finally {
-                overlay.style.display = 'none';
+                isPersisting = false;
+                if (!silent && overlay) {
+                    overlay.style.display = 'none';
+                }
             }
         }
 

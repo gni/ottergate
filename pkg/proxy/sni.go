@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -8,11 +9,13 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"ottergate/pkg/audit"
 	"ottergate/pkg/config"
+	"ottergate/pkg/crypto"
 	"ottergate/pkg/firewall"
 )
 
@@ -43,6 +46,7 @@ type SniProxyService struct {
 	tcpListener       net.Listener
 	activeConnections map[net.Conn]bool
 	stopChan          chan struct{}
+	stopOnce          sync.Once
 	httpHandler       *HttpHandler
 }
 func NewSniProxyService(cfg *config.ServerConfig, httpHandler *HttpHandler) *SniProxyService {
@@ -93,7 +97,9 @@ func (s *SniProxyService) Start() error {
 }
 
 func (s *SniProxyService) Stop() error {
-	close(s.stopChan)
+	s.stopOnce.Do(func() {
+		close(s.stopChan)
+	})
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,6 +123,10 @@ func (s *SniProxyService) acceptLoop() {
 			case <-s.stopChan:
 				return
 			default:
+				if errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "use of closed network connection") {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
 				continue
 			}
 		}
@@ -170,7 +180,7 @@ func extractSNI(data []byte) (string, error) {
 	extCount := 0
 	for offset < extensionsEnd && offset+4 <= len(data) {
 		if extCount > MaxTlsExtensions {
-			return "", errors.New("SNI Parser bounded due to MAX_TLS_EXTENSIONS boundary hit")
+			return "", errors.New("SNI Parser bounded due to MAX_TLS_EXTENSIONS hit")
 		}
 		extCount++
 
@@ -214,47 +224,12 @@ func extractSNI(data []byte) (string, error) {
 	return "", errors.New("no SNI extension found")
 }
 
-func (s *SniProxyService) findHostConfig(cfg *config.ServerConfig, hostname string) (config.HostConfig, bool) {
-	normalizedName := strings.ToLower(strings.TrimSuffix(hostname, "."))
-	if val, ok := cfg.Hosts[normalizedName]; ok {
-		return val, true
-	}
-
-	labels := strings.Split(normalizedName, ".")
-	for i := 0; i < len(labels)-1; i++ {
-		wildcardKey := "*." + strings.Join(labels[i:], ".")
-		if val, ok := cfg.Hosts[wildcardKey]; ok {
-			return val, true
-		}
-	}
-
-	return config.HostConfig{}, false
-}
-
-func (s *SniProxyService) resolveHost(hostname string, cfg *config.ServerConfig) ([]string, error) {
-	hostConfig, ok := s.findHostConfig(cfg, hostname)
-	if ok {
-		var ips []string
-		for _, r := range hostConfig.Records {
-			if r.Type == "A" || r.Type == "AAAA" {
-				ips = append(ips, r.Address)
-			}
-		}
-		if len(ips) > 0 {
-			return ips, nil
-		}
-	}
-
-	ips, err := net.LookupHost(hostname)
-	if err != nil {
-		return nil, err
-	}
-	return ips, nil
-}
-
 func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 	isHandledOff := false
 	defer func() {
+		if r := recover(); r != nil {
+			audit.Logger.Error(fmt.Sprintf("SNI handleConnection panic recovered: %v", r))
+		}
 		if !isHandledOff {
 			clientSocket.Close()
 		}
@@ -291,14 +266,6 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 		return
 	}
 
-	s.mu.Lock()
-	isHandled = true
-	absoluteHandshakeTimeout.Stop()
-	if s.idleTimeout <= 0 {
-		_ = clientSocket.SetDeadline(time.Time{})
-	}
-	s.mu.Unlock()
-
 	if headerBuf[0] != 0x16 {
 		audit.Logger.HTTP(clientIp, "TLS", "UNKNOWN", fmt.Sprintf(":%d", s.port), 400, "Dropped: Not a TLS Handshake record")
 		return
@@ -315,10 +282,19 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 		return
 	}
 
+	s.mu.Lock()
+	isHandled = true
+	absoluteHandshakeTimeout.Stop()
+	if s.idleTimeout <= 0 {
+		_ = clientSocket.SetDeadline(time.Time{})
+	}
+	s.mu.Unlock()
+
 	clientHelloBytes := append(headerBuf, payloadBuf...)
 	sni, err := extractSNI(clientHelloBytes)
-	if err != nil {
-		audit.Logger.HTTP(clientIp, "TLS", "UNKNOWN", fmt.Sprintf(":%d", s.port), 400, "Dropped: No SNI detected")
+	sni = strings.TrimRight(strings.TrimSpace(sni), ".")
+	if err != nil || !config.IsValidHostname(sni) {
+		audit.Logger.HTTP(clientIp, "TLS", "UNKNOWN", fmt.Sprintf(":%d", s.port), 400, "Dropped: Invalid or missing SNI hostname")
 		return
 	}
 
@@ -326,24 +302,26 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 	currCfg := s.cfg
 	s.mu.Unlock()
 
-	fw := currCfg.Firewall
+	effCfg := config.GetEffectiveConfig(currCfg, clientIp)
+	fw := effCfg.Firewall
+	tunnelEstablished := false
 
 	tryTunnel := func() error {
 		if firewall.Engine.EvaluateDomain(sni, fw) == "DENY" {
 			return errors.New("domain blocked by Firewall policy")
 		}
 
-		hostConfig, hasHost := s.findHostConfig(currCfg, sni)
+		hostConfig, hasHost := findHostConfig(effCfg, sni)
 		portConfig := hostConfig
 		if !hasHost {
-			portConfig = currCfg.Hosts["*"]
+			portConfig = effCfg.Hosts["*"]
 		}
 
 		if portConfig.HttpProxy != nil && portConfig.HttpProxy.Enabled {
-			if currCfg.Tls == nil {
+			if effCfg.Tls == nil {
 				return errors.New("L7 HTTPS termination requires a global TLS certificate configured")
 			}
-			tlsCfg, err := loadTlsConfig(currCfg.Tls)
+			tlsCfg, err := crypto.LoadServerTlsConfig(effCfg.Tls)
 			if err != nil {
 				return fmt.Errorf("TLS load fault: %w", err)
 			}
@@ -354,14 +332,12 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 			}
 			tlsConn := tls.Server(prefixConn, tlsCfg)
 
-			select {
-			case s.httpHandler.VirtualListener.conns <- tlsConn:
-				isHandledOff = true
-				audit.Logger.HTTP(clientIp, "TLS-TERM", sni, fmt.Sprintf(":%d", s.port), 200, "L7 Decrypted -> Virtual HTTP Router")
-			case <-time.After(3 * time.Second):
+			if err := s.httpHandler.VirtualListener.Enqueue(tlsConn, 3*time.Second); err != nil {
 				_ = tlsConn.Close()
-				return errors.New("Virtual listener capacity saturated. Connection dropped via resource constraint boundary.")
+				return fmt.Errorf("Virtual listener capacity saturated. Connection dropped via resource constraint: %w", err)
 			}
+			isHandledOff = true
+			audit.Logger.HTTP(clientIp, "TLS-TERM", sni, fmt.Sprintf(":%d", s.port), 200, "L7 Decrypted -> Virtual HTTP Router")
 			return nil
 		}
 
@@ -377,7 +353,7 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 		}
 
 		if len(targetIps) == 0 {
-			ips, err := s.resolveHost(sni, currCfg)
+			ips, err := resolveHost(sni, effCfg)
 			if err != nil {
 				return fmt.Errorf("resolution fault on upstream: %w", err)
 			}
@@ -388,55 +364,47 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 			return errors.New("NXDOMAIN on upstream resolution")
 		}
 
+		for _, ip := range targetIps {
+			if isCrossClientBlocked(clientIp, ip, effCfg) {
+				audit.Logger.HTTP(clientIp, "TLS-SNI", sni, fmt.Sprintf(":%d", s.port), 403, "Blocked: Client Isolation Policy Violation")
+				return errors.New("cross-client lateral access prohibited by Client Isolation policy")
+			}
+		}
+
+		if err := validateTargetIps(targetIps, effCfg); err != nil {
+			return err
+		}
+
 		targetIp := targetIps[0]
-
-		if firewall.Engine.EvaluateOutbound(targetIp, fw) == "DENY" {
-			return fmt.Errorf("Target IP %s blocked by Strict SSRF proxy policy", targetIp)
-		}
-
-		if firewall.Engine.EvaluateIp(targetIp, fw) == "DENY" {
-			return fmt.Errorf("Target IP %s blocked by Firewall policy", targetIp)
-		}
 
 		targetPort := 443
 		if portConfig.TlsProxy != nil && portConfig.TlsProxy.TargetPort != 0 {
 			targetPort = portConfig.TlsProxy.TargetPort
 		}
 
+		if isControlPlaneTarget(targetPort, targetIps, clientIp, effCfg) {
+			return errors.New("prohibited access to Control Plane port")
+		}
+
 		audit.Logger.HTTP(clientIp, "TLS-SNI", sni, fmt.Sprintf(":%d", s.port), 200, fmt.Sprintf("Tunneled to %s:%d", targetIp, targetPort))
 
+		targetHostPort := net.JoinHostPort(sni, strconv.Itoa(targetPort))
 		targetUrlForProxy := &url.URL{
 			Scheme: "https",
-			Host:   fmt.Sprintf("%s:%d", sni, targetPort),
+			Host:   targetHostPort,
 		}
-		proxyURL, err := s.httpHandler.getUpstreamProxy(targetUrlForProxy)
+		proxyURL, err := getUpstreamProxy(effCfg, targetUrlForProxy)
 
 		var uSocket net.Conn
 		if err == nil && proxyURL != nil {
-			dialer := net.Dialer{Timeout: 5 * time.Second}
-			uSocket, err = dialer.Dial("tcp", proxyURL.Host)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			uSocket, err = dialUpstreamViaProxy(ctx, proxyURL, targetHostPort)
 			if err != nil {
 				return err
-			}
-			connectReq := fmt.Sprintf("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n", sni, targetPort, sni, targetPort)
-			_, err = uSocket.Write([]byte(connectReq))
-			if err != nil {
-				uSocket.Close()
-				return err
-			}
-			respBuf := make([]byte, 4096)
-			n, err := uSocket.Read(respBuf)
-			if err != nil {
-				uSocket.Close()
-				return err
-			}
-			respStr := string(respBuf[:n])
-			if !strings.Contains(respStr, "200") {
-				uSocket.Close()
-				return fmt.Errorf("upstream proxy returned: %s", strings.Split(respStr, "\r\n")[0])
 			}
 		} else {
-			destAddr := fmt.Sprintf("%s:%d", targetIp, targetPort)
+			destAddr := net.JoinHostPort(targetIp, strconv.Itoa(targetPort))
 			dialer := net.Dialer{Timeout: 5 * time.Second}
 			uSocket, err = dialer.Dial("tcp", destAddr)
 			if err != nil {
@@ -465,21 +433,13 @@ func (s *SniProxyService) handleConnection(clientSocket net.Conn) {
 		if _, err := upstreamSocket.Write(clientHelloBytes); err != nil {
 			return err
 		}
+		tunnelEstablished = true
 
-		errChan := make(chan error, 2)
-		go func() {
-			errChan <- copyWithIdleTimeout(upstreamSocket, clientSocket, s.idleTimeout)
-		}()
-		go func() {
-			errChan <- copyWithIdleTimeout(clientSocket, upstreamSocket, s.idleTimeout)
-		}()
-
-		<-errChan
-		return nil
+		return duplexCopy(upstreamSocket, clientSocket, s.idleTimeout)
 	}
 
 	if err := tryTunnel(); err != nil {
-		if !isHandledOff {
+		if !isHandledOff && !tunnelEstablished {
 			audit.Logger.HTTP(clientIp, "TLS-SNI", sni, fmt.Sprintf(":%d", s.port), 403, fmt.Sprintf("Blocked: %s", err.Error()))
 		}
 	}

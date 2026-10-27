@@ -17,9 +17,16 @@ type RateLimiter struct {
 	window        time.Duration
 	maxTrackedIps int
 	stopChan      chan struct{}
+	stopOnce      sync.Once
 }
 
 func NewRateLimiter(maxRequests int, windowMs int, maxTrackedIps int) *RateLimiter {
+	if windowMs <= 0 {
+		windowMs = 1000
+	}
+	if maxRequests <= 0 {
+		maxRequests = 100
+	}
 	if maxTrackedIps <= 0 {
 		maxTrackedIps = 100000
 	}
@@ -35,7 +42,9 @@ func NewRateLimiter(maxRequests int, windowMs int, maxTrackedIps int) *RateLimit
 }
 
 func (rl *RateLimiter) Destroy() {
-	close(rl.stopChan)
+	rl.stopOnce.Do(func() {
+		close(rl.stopChan)
+	})
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	rl.buckets = nil
@@ -44,6 +53,10 @@ func (rl *RateLimiter) Destroy() {
 func (rl *RateLimiter) Allow(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+
+	if rl.buckets == nil {
+		return false
+	}
 
 	now := time.Now()
 	bucket, ok := rl.buckets[ip]
@@ -68,7 +81,16 @@ func (rl *RateLimiter) Allow(ip string) bool {
 	return true
 }
 
+func (rl *RateLimiter) Len() int {
+	rl.mu.RLock()
+	defer rl.mu.RUnlock()
+	return len(rl.buckets)
+}
+
 func (rl *RateLimiter) evictExpiredOrOldest(now time.Time) {
+	if rl.buckets == nil {
+		return
+	}
 	var oldestKey string
 	var oldestTime time.Time
 	first := true
@@ -107,6 +129,10 @@ func (rl *RateLimiter) startGarbageCollector() {
 func (rl *RateLimiter) garbageCollect() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+
+	if rl.buckets == nil {
+		return
+	}
 
 	now := time.Now()
 	for ip, bucket := range rl.buckets {
