@@ -32,6 +32,7 @@ type UrlRule struct {
 type HttpProxyConfig struct {
 	Enabled             bool              `json:"enabled"`
 	Upstream            string            `json:"upstream,omitempty"`
+	UpstreamHost        string            `json:"upstreamHost,omitempty"`
 	Headers             map[string]string `json:"headers,omitempty"`
 	UrlRules            []UrlRule         `json:"url_rules,omitempty"`
 	ForwardRequestBody  bool              `json:"forwardRequestBody"`
@@ -325,22 +326,22 @@ func mergeUniqueStrings(base []string, override []string) []string {
 const (
 	DnsClassIn = 1
 
-	DnsTypeA       = 1
-	DnsTypeNS      = 2
-	DnsTypeCNAME   = 5
-	DnsTypeSOA     = 6
-	DnsTypePTR     = 12
-	DnsTypeMX      = 15
-	DnsTypeTXT     = 16
-	DnsTypeAAAA    = 28
-	DnsTypeSRV     = 33
-	DnsTypeOPT     = 41
-	DnsTypeDS      = 43
-	DnsTypeRRSIG   = 46
-	DnsTypeNSEC    = 47
-	DnsTypeDNSKEY  = 48
-	DnsTypeNSEC3   = 50
-	DnsTypeANY     = 255
+	DnsTypeA      = 1
+	DnsTypeNS     = 2
+	DnsTypeCNAME  = 5
+	DnsTypeSOA    = 6
+	DnsTypePTR    = 12
+	DnsTypeMX     = 15
+	DnsTypeTXT    = 16
+	DnsTypeAAAA   = 28
+	DnsTypeSRV    = 33
+	DnsTypeOPT    = 41
+	DnsTypeDS     = 43
+	DnsTypeRRSIG  = 46
+	DnsTypeNSEC   = 47
+	DnsTypeDNSKEY = 48
+	DnsTypeNSEC3  = 50
+	DnsTypeANY    = 255
 
 	DnsOpcodeQuery  = 0
 	DnsOpcodeIquery = 1

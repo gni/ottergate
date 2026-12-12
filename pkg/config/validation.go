@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -243,6 +244,45 @@ func validateHeaderMap(headers map[string]string, contextName string) error {
 	return nil
 }
 
+// validateUpstreamHost validates an HTTP authority without changing the network destination.
+func validateUpstreamHost(value string) error {
+	if value == "" {
+		return nil
+	}
+	invalid := ConfigValidationError{Msg: "invalid upstreamHost: expected a hostname or IP address with an optional port"}
+	u, err := url.Parse("http://" + value)
+	if err != nil || u.Host != value || u.User != nil || u.Hostname() == "" || strings.HasSuffix(value, ":") {
+		return invalid
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return invalid
+		}
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(value, "[") {
+		if net.ParseIP(host) == nil || !strings.Contains(host, ":") {
+			return invalid
+		}
+		return nil
+	}
+	if strings.Contains(host, ":") {
+		return invalid
+	}
+	host = strings.TrimSuffix(host, ".")
+	if len(host) == 0 || len(host) > 253 {
+		return invalid
+	}
+	labelPattern := regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	for _, label := range strings.Split(host, ".") {
+		if !labelPattern.MatchString(label) {
+			return invalid
+		}
+	}
+	return nil
+}
+
 func ValidateHttpProxy(hp *HttpProxyConfig) error {
 	if hp == nil {
 		return nil
@@ -254,6 +294,9 @@ func ValidateHttpProxy(hp *HttpProxyConfig) error {
 		if err := validateUpstreamUrl(hp.Upstream, "HTTP proxy upstream"); err != nil {
 			return err
 		}
+	}
+	if err := validateUpstreamHost(hp.UpstreamHost); err != nil {
+		return err
 	}
 	if err := validateHeaderMap(hp.Headers, "HTTP proxy"); err != nil {
 		return err

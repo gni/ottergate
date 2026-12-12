@@ -14,14 +14,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
 	"ottergate/pkg/audit"
 	"ottergate/pkg/config"
 	"ottergate/pkg/crypto"
 	"ottergate/pkg/firewall"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 )
 
 var (
@@ -615,50 +615,51 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 					targetUrl.Path = "/"
 				}
 
-			customReqHeaders := make(map[string]string)
-			customResHeaders := make(map[string]string)
+				customReqHeaders := make(map[string]string)
+				customResHeaders := make(map[string]string)
 
-			if len(cfg.ClientHeaders) > 0 {
-				injectDecryptedHeaders(customReqHeaders, cfg.ClientHeaders)
-			}
-			injectDecryptedHeaders(customReqHeaders, hostConfig.HttpProxy.Headers)
-			matchAndInjectUrlRules(customReqHeaders, hostConfig.HttpProxy.UrlRules, targetUrl.Path, reqUrl)
-
-			customResHeaders["X-Proxy"] = "ottergate"
-			customResHeaders["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
-			customResHeaders["X-Content-Type-Options"] = "nosniff"
-			customResHeaders["X-Frame-Options"] = "DENY"
-			customResHeaders["X-XSS-Protection"] = "1; mode=block"
-
-			maxBodyBytes := hostConfig.HttpProxy.MaxRequestBodyBytes
-
-			var clientTlsConfig *tls.Config
-			if hostConfig.HttpProxy.ClientTls != nil {
-				tlsCfg, err := crypto.LoadClientTlsConfig(hostConfig.HttpProxy.ClientTls)
-				if err != nil {
-					audit.Logger.Error(fmt.Sprintf("Client TLS initialization for host proxy %s bypassed: %s", r.Host, err.Error()))
-				} else {
-					clientTlsConfig = tlsCfg
+				if len(cfg.ClientHeaders) > 0 {
+					injectDecryptedHeaders(customReqHeaders, cfg.ClientHeaders)
 				}
-			}
+				injectDecryptedHeaders(customReqHeaders, hostConfig.HttpProxy.Headers)
+				matchAndInjectUrlRules(customReqHeaders, hostConfig.HttpProxy.UrlRules, targetUrl.Path, reqUrl)
 
-			h.doHttpProxy(
-				w, r,
-				targetUrl, targetIp,
-				upstreamBase.Hostname(),
-				clientIp,
-				h.getCircuitBreaker(upstreamBase.Hostname()),
-				targetUrl.String(),
-				customReqHeaders, customResHeaders,
-				maxBodyBytes,
-				clientTlsConfig,
-				hostConfig.HttpProxy.ForwardRequestBody,
-				cfg,
-			)
-			return
+				customResHeaders["X-Proxy"] = "ottergate"
+				customResHeaders["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains; preload"
+				customResHeaders["X-Content-Type-Options"] = "nosniff"
+				customResHeaders["X-Frame-Options"] = "DENY"
+				customResHeaders["X-XSS-Protection"] = "1; mode=block"
+
+				maxBodyBytes := hostConfig.HttpProxy.MaxRequestBodyBytes
+
+				var clientTlsConfig *tls.Config
+				if hostConfig.HttpProxy.ClientTls != nil {
+					tlsCfg, err := crypto.LoadClientTlsConfig(hostConfig.HttpProxy.ClientTls)
+					if err != nil {
+						audit.Logger.Error(fmt.Sprintf("Client TLS initialization for host proxy %s bypassed: %s", r.Host, err.Error()))
+					} else {
+						clientTlsConfig = tlsCfg
+					}
+				}
+
+				h.doHttpProxy(
+					w, r,
+					targetUrl, targetIp,
+					upstreamBase.Hostname(),
+					clientIp,
+					h.getCircuitBreaker(upstreamBase.Hostname()),
+					targetUrl.String(),
+					customReqHeaders, customResHeaders,
+					maxBodyBytes,
+					clientTlsConfig,
+					hostConfig.HttpProxy.ForwardRequestBody,
+					hostConfig.HttpProxy.UpstreamHost,
+					cfg,
+				)
+				return
+			}
 		}
 	}
-}
 
 	var targetUrl *url.URL
 	if strings.HasPrefix(reqUrl, "http://") || strings.HasPrefix(reqUrl, "https://") {
@@ -754,6 +755,7 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 		0,
 		nil,
 		true,
+		"",
 		cfg,
 	)
 }
@@ -770,6 +772,7 @@ func (h *HttpHandler) doHttpProxy(
 	maxBodyBytes int64,
 	clientTls *tls.Config,
 	forwardBody bool,
+	upstreamHost string,
 	cfg *config.ServerConfig,
 ) {
 	reqUrl := targetUrl.Path
@@ -907,8 +910,12 @@ func (h *HttpHandler) doHttpProxy(
 			upReq.Header[k] = vv
 		}
 
+		// Override only the HTTP authority, never the upstream destination or TLS configuration.
 		upReq.Host = targetUrl.Host
-		upReq.Header.Set("Host", targetUrl.Host)
+		if upstreamHost != "" {
+			upReq.Host = upstreamHost
+		}
+		upReq.Header.Set("Host", upReq.Host)
 		upReq.Header.Set("X-Ottergate-Loop", loopToken)
 
 		if forwardBody && r.Method != "GET" && r.Method != "HEAD" {
