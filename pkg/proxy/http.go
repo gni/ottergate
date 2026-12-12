@@ -604,12 +604,26 @@ func (h *HttpHandler) handleRequest(w http.ResponseWriter, r *http.Request, cfg 
 				targetUrl, _ := url.Parse(upstreamBase.String())
 				parsedPath, err := url.Parse(reqUrl)
 				if err == nil {
+					// Preserve escaped path segments while retaining the decoded path
+					// for existing URL rule matching and validation.
 					if upstreamBase.Path != "" && upstreamBase.Path != "/" {
-						targetUrl.Path = strings.TrimSuffix(upstreamBase.Path, "/") + parsedPath.Path
+						basePath := strings.TrimSuffix(upstreamBase.Path, "/")
+						baseEscaped := upstreamBase.EscapedPath()
+						if strings.HasSuffix(upstreamBase.Path, "/") {
+							if strings.HasSuffix(baseEscaped, "/") {
+								baseEscaped = strings.TrimSuffix(baseEscaped, "/")
+							} else if strings.HasSuffix(strings.ToLower(baseEscaped), "%2f") {
+								baseEscaped = baseEscaped[:len(baseEscaped)-3]
+							}
+						}
+						targetUrl.Path = basePath + parsedPath.Path
+						targetUrl.RawPath = baseEscaped + parsedPath.EscapedPath()
 					} else {
 						targetUrl.Path = parsedPath.Path
+						targetUrl.RawPath = parsedPath.EscapedPath()
 					}
 					targetUrl.RawQuery = parsedPath.RawQuery
+					targetUrl.ForceQuery = parsedPath.ForceQuery
 				}
 				if targetUrl.Path == "" {
 					targetUrl.Path = "/"
